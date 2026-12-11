@@ -32,6 +32,7 @@ export const services = {
   sewage: { cost: 8_000, capacity: 800, upkeep: 11 },
   garbage: { cost: 12_000, capacity: 500, upkeep: 18 },
   clinic: { cost: 18_000, capacity: 600, upkeep: 27 },
+  park: { cost: 6_000, capacity: 0, upkeep: 14 },
   fire: { cost: 16_000, capacity: 700, upkeep: 24 },
   school: { cost: 20_000, capacity: 600, upkeep: 29 },
   freight: { cost: 24_000, capacity: 1_400, upkeep: 29 },
@@ -113,6 +114,9 @@ export function frontage(
 export type Utility = "power" | "water" | "sewage";
 export const utilities: Utility[] = ["power", "water", "sewage"];
 
+// A park serves the neighborhood around it: the effect is local to this radius.
+export const PARK_CATCHMENT = 280;
+
 export function utilityAccess(city: Development, components = roadComponents(city)) {
   const byComponent = new Map<number, Record<Utility, number>>();
   for (const facility of city.facilities) {
@@ -128,23 +132,45 @@ export function utilityAccess(city: Development, components = roadComponents(cit
   return byComponent;
 }
 
-export function utilityDemand(parcel: Parcel): number {
+export function utilityDemand(parcel: Parcel): Record<Utility, number> {
   const zone = zones[parcel.zone];
-  return Math.max(6, zone.residents + zone.jobs * 2);
+  return {
+    power: Math.max(6, zone.residents + zone.jobs * 2),
+    water: Math.max(6, zone.residents + zone.jobs),
+    sewage: Math.max(6, zone.residents),
+  };
 }
 
-export function suppliedParcels(city: Development, components = roadComponents(city)): Set<number> {
+function allocateUtilities(city: Development, components: Map<number, number>) {
   const remaining = utilityAccess(city, components);
-  const supplied = new Set<number>();
+  const shortage = new Map<number, Record<Utility, number>>();
   for (const parcel of city.parcels) {
     const key = components.get(parcel.roadId);
     const capacity = key === undefined ? undefined : remaining.get(key);
     const required = utilityDemand(parcel);
-    if (!capacity || utilities.some((service) => capacity[service] < required)) continue;
-    for (const service of utilities) capacity[service] -= required;
-    supplied.add(parcel.id);
+    if (!capacity) {
+      shortage.set(parcel.id, { ...required });
+      continue;
+    }
+    const unmet: Record<Utility, number> = { power: 0, water: 0, sewage: 0 };
+    for (const service of utilities) {
+      unmet[service] = Math.max(0, required[service] - capacity[service]);
+      capacity[service] = Math.max(0, capacity[service] - required[service]);
+    }
+    if (utilities.some((service) => unmet[service] > 0)) shortage.set(parcel.id, unmet);
   }
-  return supplied;
+  return {
+    supplied: new Set(city.parcels.filter((parcel) => !shortage.has(parcel.id)).map((p) => p.id)),
+    shortage,
+  };
+}
+
+export function suppliedParcels(city: Development, components = roadComponents(city)): Set<number> {
+  return allocateUtilities(city, components).supplied;
+}
+
+export function utilityShortages(city: Development, components = roadComponents(city)) {
+  return allocateUtilities(city, components).shortage;
 }
 
 export function develop(city: Development, supplied: Set<number>): boolean {

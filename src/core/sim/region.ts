@@ -3,9 +3,11 @@ import { closestPoint, roadComponents } from "../network/roads.ts";
 import {
   utilityAccess,
   utilityDemand,
+  utilityShortages,
   services,
   utilities,
   zones,
+  PARK_CATCHMENT,
   type Parcel,
 } from "./development.ts";
 import { startDispatch, type EconomicCity, type Router } from "./economy.ts";
@@ -127,23 +129,44 @@ export function scheduleResponse(city: RegionalCity, router: Router): void {
 export function regionSummary(city: RegionalCity) {
   const components = roadComponents(city);
   const capacities = utilityAccess(city, components);
-  const demands = new Map<number, number>();
+  const demands = new Map<number, Record<(typeof utilities)[number], number>>();
   for (const lot of city.parcels) {
     const component = components.get(lot.roadId);
-    if (component !== undefined)
-      demands.set(component, (demands.get(component) ?? 0) + utilityDemand(lot));
+    if (component === undefined) continue;
+    const required = utilityDemand(lot);
+    const existing = demands.get(component) ?? { power: 0, water: 0, sewage: 0 };
+    for (const service of utilities) existing[service] += required[service];
+    demands.set(component, existing);
   }
   const utility = utilities.map((service) => ({
     service,
     capacity: [...capacities.values()].reduce((sum, capacity) => sum + capacity[service], 0),
-    demand: [...demands.values()].reduce((sum, value) => sum + value, 0),
+    demand: [...demands.values()].reduce((sum, value) => sum + value[service], 0),
     shortage: [...demands.entries()].reduce(
-      (sum, [id, value]) => sum + Math.max(0, value - (capacities.get(id)?.[service] ?? 0)),
+      (sum, [id, value]) =>
+        sum + Math.max(0, value[service] - (capacities.get(id)?.[service] ?? 0)),
       0,
     ),
   }));
+  const shortages = utilityShortages(city, components);
   const districts = city.land.map((tile) => {
     const lots = city.parcels.filter((lot) => lot.built && landId(lot) === tile);
+    const shortage = { power: 0, water: 0, sewage: 0 };
+    for (const lot of city.parcels) {
+      if (landId(lot) !== tile) continue;
+      const unmet = shortages.get(lot.id);
+      if (!unmet) continue;
+      for (const service of utilities) shortage[service] += unmet[service];
+    }
+    const served = lots
+      .filter(
+        (lot) =>
+          zones[lot.zone].residents > 0 &&
+          city.facilities.some(
+            (facility) => facility.service === "park" && distance(facility, lot) <= PARK_CATCHMENT,
+          ),
+      )
+      .reduce((sum, lot) => sum + zones[lot.zone].residents, 0);
     return {
       tile,
       name: city.region.districts[tile]?.name ?? `Tile ${tile}`,
@@ -151,6 +174,8 @@ export function regionSummary(city: RegionalCity) {
       budget: city.region.districts[tile]?.budget ?? 100,
       residents: lots.reduce((sum, lot) => sum + zones[lot.zone].residents, 0),
       jobs: lots.reduce((sum, lot) => sum + zones[lot.zone].jobs, 0),
+      shortage,
+      served,
     };
   });
   return {
@@ -188,9 +213,11 @@ export function fields(
   const amenity = city.facilities.reduce(
     (sum, facility) =>
       sum +
-      (["school", "clinic"].includes(facility.service)
-        ? Math.max(0, 1 - distance(facility, at) / 420) * 18
-        : 0),
+      (facility.service === "park"
+        ? Math.max(0, 1 - distance(facility, at) / PARK_CATCHMENT) * 22
+        : ["school", "clinic"].includes(facility.service)
+          ? Math.max(0, 1 - distance(facility, at) / 420) * 18
+          : 0),
     0,
   );
   return {
