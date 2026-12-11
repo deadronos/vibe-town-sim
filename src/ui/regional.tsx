@@ -456,6 +456,16 @@ function App() {
               <dd>{stats.vacancies}</dd>
               <dt>Goods sold last month</dt>
               <dd>{stats.lastSales}</dd>
+              <dt>Goods produced</dt>
+              <dd>{stats.produced}</dd>
+              <dt>Goods consumed</dt>
+              <dd>{stats.consumed}</dd>
+              <dt>Wages paid</dt>
+              <dd>${stats.payroll.toLocaleString()}</dd>
+              <dt>Goods imported</dt>
+              <dd>{stats.imported}</dd>
+              <dt>Goods exported</dt>
+              <dd>{stats.exported}</dd>
               <dt>Deliveries received</dt>
               <dd>{stats.shipments}</dd>
               <dt>Waiting for roads</dt>
