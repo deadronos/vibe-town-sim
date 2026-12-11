@@ -22,6 +22,7 @@ import {
 
 import { planner } from "../network/routes.ts";
 import {
+  LETTING_DAYS,
   economicDay,
   newEconomy,
   prepareEconomy,
@@ -190,7 +191,13 @@ export function restore(raw: unknown): City {
       !Object.hasOwn(zones, parcel.zone) ||
       !validPoint(parcel.frontage) ||
       !Number.isFinite(parcel.angle) ||
-      typeof parcel.built !== "boolean"
+      typeof parcel.built !== "boolean" ||
+      (parcel.vacant !== undefined &&
+        !(
+          Number.isSafeInteger(parcel.vacant) &&
+          parcel.vacant >= 0 &&
+          parcel.vacant <= LETTING_DAYS
+        ))
     )
       throw new Error("Invalid parcel");
   }
@@ -237,10 +244,16 @@ export function restore(raw: unknown): City {
   const parcelIds = new Set(built.keys());
   for (const [id, home] of Object.entries(economy.households)) {
     const parcel = home && built.get(home.id);
+    // Checkpoints written before households could leave have no burden counters.
+    home.earned ??= home.income;
+    home.pace ??= 0;
+    home.stress ??= 0;
     if (
       !parcel ||
+      parcel.vacant !== undefined ||
       String(home.id) !== id ||
       !nonnegative(home.money, home.residents, home.workers, home.income, home.rent) ||
+      !nonnegative(home.earned, home.pace, home.stress) ||
       home.residents !== zones[parcel.zone].residents ||
       !home.residents ||
       home.workers > home.residents
@@ -385,9 +398,10 @@ export function execute(city: City, command: Command): Result {
   if (command.kind === "step") {
     if (!Number.isSafeInteger(command.count) || command.count < 1 || command.count > 100_000)
       return reject("Invalid step count");
-    const { router, supplied } = prepareEconomy(city);
     let developed = false;
     for (let day = 0; day < command.count; day++) {
+      // Prepared per day so a batched fast-forward replays exactly like single steps.
+      const { router, supplied } = prepareEconomy(city);
       city.tick++;
       if (city.tick % 3 === 0) {
         const grown = develop(city, supplied);

@@ -25,6 +25,8 @@ export interface Parcel extends Point {
   angle: number;
   zone: Zone;
   built: boolean;
+  /** Days before a vacated unit is let again; absent when occupied. */
+  vacant?: number;
 }
 export const services = {
   power: { cost: 14_000, capacity: 1_200, upkeep: 18 },
