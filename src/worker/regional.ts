@@ -1,11 +1,12 @@
-import { createOpening } from "../core/sim/openings.ts";
+import { openCity } from "../core/sim/openings.ts";
 import { roadLength, segmentElevation } from "../core/network/roads.ts";
 import { travelDays } from "../core/network/routes.ts";
 import { distance, mix } from "../core/world/terrain.ts";
-import { createCity, restore, snapshot, type Change } from "../core/sim/city.ts";
+import { restore, snapshot, type Change } from "../core/sim/city.ts";
 import { economicSummary } from "../core/sim/economy.ts";
 import { regionSummary } from "../core/sim/region.ts";
 import { suppliedParcels, zones } from "../core/sim/development.ts";
+import { openingProgress } from "../core/sim/progress.ts";
 import { createStore } from "../core/sim/store.ts";
 import { PROTOCOL, type Reply, type Request } from "./protocol.ts";
 
@@ -27,6 +28,7 @@ function post(
 function publishPanel(): void {
   const { seed, tick, cash, revision, roads, land, parcels } = store.city;
   const buildings = parcels.filter((parcel) => parcel.built);
+  const economy = economicSummary(store.city);
   post({
     kind: "panel",
     panel: {
@@ -37,10 +39,11 @@ function publishPanel(): void {
       roadCount: roads.length,
       owned: land,
       houses: buildings.length,
-      economy: economicSummary(store.city),
+      economy,
       region: regionSummary(store.city),
       debt: store.city.debt,
       refinancing: store.city.refinancing,
+      progress: openingProgress(store.city, economy),
       canUndo: store.canUndo(),
       population: buildings.reduce((sum, parcel) => sum + zones[parcel.zone].residents, 0),
     },
@@ -164,7 +167,7 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
     }
     if (data.kind === "initialize") {
       if (!Number.isSafeInteger(data.seed)) throw new Error("Invalid map seed");
-      store.replace(data.empty ? createCity(data.seed) : createOpening(data.seed));
+      store.replace(openCity(data.seed, data.opening));
     } else if (data.kind === "restore") {
       store.replace(restore(data.checkpoint));
     } else {

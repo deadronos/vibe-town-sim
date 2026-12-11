@@ -23,6 +23,7 @@ import { PROTOCOL, type Panel, type Reply, type Request } from "../worker/protoc
 import { readCheckpoint, writeCheckpoint } from "../storage/regional.ts";
 import type { Stop } from "../core/sim/region.ts";
 import type { Command } from "../core/sim/city.ts";
+import { EXTERNAL_CAPITAL } from "../core/sim/progress.ts";
 import { LandPanel, LayersPanel, TransitPanel } from "./region-panel.tsx";
 import { createViewport, type Layer } from "../view/regional.ts";
 import "./regional.css";
@@ -43,6 +44,7 @@ let panel: Panel = {
   region: null,
   debt: 0,
   refinancing: false,
+  progress: null,
   canUndo: false,
 };
 const listeners = new Set<() => void>();
@@ -296,7 +298,7 @@ function App() {
         await send({
           kind: "initialize",
           seed: Number(params.get("seed") ?? 7),
-          empty: benchmark || params.has("empty"),
+          opening: benchmark || params.has("empty") ? "sandbox" : "populated",
         });
     })();
     return () => {
@@ -896,34 +898,28 @@ function App() {
             )}
           </>
         )}
-        {tool === "inspect" && !selection && !economyOpen && (
-          <details>
+        {tool === "inspect" && !selection && !economyOpen && city.progress && (
+          <details open>
             <summary>City objectives</summary>
-            <ul>
-              <li>
-                {city.roadCount ? "Road network connected" : "Build a street on dry owned land"}
-              </li>
-              <li>
-                {city.houses
-                  ? "First buildings occupied"
-                  : "Zone a street and connect power, water, and sewage"}
-              </li>
-              <li>
-                {city.region?.utility.some((item) => item.shortage)
-                  ? "Open Layers → Utilities to resolve shortages"
-                  : "Check utility capacity before expanding"}
-              </li>
-              <li>
-                {city.owned.length > 1
-                  ? "Regional land acquired"
-                  : "Use Land to purchase the tile across the river"}
-              </li>
-              <li>
-                {city.region?.lines.length
-                  ? "Transit in operation"
-                  : "Place two connected stops and open a bus line"}
-              </li>
+            <ul className="milestones">
+              {city.progress.milestones.map((milestone) => (
+                <li key={milestone.id} className={milestone.done ? "done" : undefined}>
+                  {milestone.done ? "✔ " : "○ "}
+                  {milestone.title}
+                  {!milestone.done && <p>{milestone.hint}</p>}
+                </li>
+              ))}
             </ul>
+            <p className="capital">
+              Opening grant ${city.progress.grant.toLocaleString()} · households import $
+              {EXTERNAL_CAPITAL.household} per resident and firms ${EXTERNAL_CAPITAL.firm}, all
+              posted to the ledger.
+            </p>
+            {city.progress.status !== "running" && (
+              <p className={city.progress.status}>
+                {city.progress.message} {city.progress.recovery}
+              </p>
+            )}
           </details>
         )}
         {tool === "inspect" && !selection && !economyOpen && (
@@ -934,16 +930,24 @@ function App() {
               <select value={opening} onChange={(event) => setOpening(event.target.value)}>
                 <option value="7">Juniper Reach · industry</option>
                 <option value="31">Cedar Crossing · commuters</option>
-                <option value="empty-7">Juniper Reach · empty sandbox</option>
-                <option value="empty-31">Cedar Crossing · empty sandbox</option>
+                <option value="settlement-7">Juniper Reach · empty settlement</option>
+                <option value="settlement-31">Cedar Crossing · empty settlement</option>
+                <option value="sandbox-7">Juniper Reach · empty sandbox</option>
+                <option value="sandbox-31">Cedar Crossing · empty sandbox</option>
               </select>
             </label>
             <button
               onClick={async () => {
-                const empty = opening.startsWith("empty-");
-                const seed = Number(empty ? opening.slice(6) : opening);
+                const [prefix, value] = opening.includes("-") ? opening.split("-") : ["", opening];
+                const kinds = { settlement: "settlement", sandbox: "sandbox" } as const;
+                const kind = kinds[prefix as keyof typeof kinds] ?? "populated";
                 await send({ kind: "speed", speed: 0 });
-                if (await request({ kind: "initialize", seed, empty }, "New city opened")) {
+                if (
+                  await request(
+                    { kind: "initialize", seed: Number(value), opening: kind },
+                    "New city opened",
+                  )
+                ) {
                   setSpeed(0);
                   setOverview(false);
                   viewport?.overview(false);

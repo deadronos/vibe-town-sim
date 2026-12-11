@@ -188,6 +188,24 @@ dd {
   padding-inline-start: 1.15rem;
   font-size: 0.8rem;
 }
+.inspector .milestones .done {
+  color: var(--muted);
+}
+.inspector .milestones li p,
+.inspector .capital {
+  margin: 0.15rem 0 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.inspector .stalled,
+.inspector .failed {
+  font-size: 0.78rem;
+  border-left: 2px solid var(--accent);
+  padding-left: 0.5rem;
+}
+.inspector .failed {
+  border-left-color: #d97a6c;
+}
 .demand-bars {
   display: flex;
   justify-content: center;

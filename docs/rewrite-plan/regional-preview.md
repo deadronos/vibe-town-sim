@@ -31,6 +31,7 @@ pnpm exec playwright install firefox webkit
 node tests/browser/regional.mjs chrome firefox webkit
 node bench/region/render.mjs
 node bench/region/sim.mjs
+node bench/region/invalidation.mjs
 REGIONAL_TICKS=19200 node bench/region/sim.mjs
 
 # Run the browser soak against a separate Vite preview process
@@ -58,6 +59,20 @@ Geometry writes are instrumented vertex/index buffer update bytes at the browser
 
 - Headless 19,200 simulated days completed in 4.59 s, with 4.69 ms p95 and 21.23 ms maximum for 16-day batches in the measured run.
 - The dense browser soak advanced all 19,200 scheduled days in 300,003 ms at 16× in production Chrome. It exercised the actual worker clock and rendered a subset of the fixture’s live trips. The five-minute run preceded the final demand and overlay changes, and the final build passed the renderer and functional browser checks.
+
+## Scene invalidation (issue #15)
+
+`bench/region/invalidation.mjs` drives a production preview over `?qa&seed=7` and measures three fixtures against the same page: twelve overlay toggles between Utilities and Natural colors, one street stroke, and one 30-day tick on the dense fixture. It wraps `bufferData`/`bufferSubData` on `WebGL2RenderingContext`, counts bytes per frame, and waits for the exact expected revision before sampling. The numbers below are from this VM's headless Playwright Chromium 159 with WebGL2 on SwiftShader, 1280 × 720, three alternating runs per build; no GPU was available.
+
+| Fixture            | Before (`origin/main`) static uploads |      After static uploads | Change |
+| ------------------ | ------------------------------------: | ------------------------: | -----: |
+| 12 overlay toggles |            37,392 B (6,232 B/rebuild) | 6,232 B once, 0 B repeats |   −83% |
+| Road stroke        |                             488,184 B |                   5,184 B |   −99% |
+| 30-day dense tick  |                             467,000 B |                 0 scene B |  −100% |
+
+Overlay colour changes now repaint instance colours only: no static buffer is re-uploaded and no shadow map is rebuilt after the first marker build. A road stroke rebuilds its own ribbons plus 3 of 3,200 foliage slots; the tick rebuilds two lots and no foliage. Picking, camera inspect and shadows are unchanged: `view.stats()` reports the shadow map enabled and allocated, one bake after a road edit, and none for layer toggles. The browser regression asserts these bounds, plus a pick after colour toggles.
+
+p95 input-to-present latency (12 overlay toggles; 3-run medians) was 39.9 ms → 38.8 ms for toggles, 29.5 ms → 41.8 ms for the road stroke and 542.9 ms → 646.5 ms for the tick. These are frame-bound on SwiftShader and dominated by the worker’s 30-day simulation (`acknowledgedMs` 105–191 ms before, 121–161 ms after), so they do not show the upload reduction; the byte counts and `shadowBakes` do. In the tick measurement the remaining 35,000 API bytes are the 250-vehicle instance buffer (~16 KB per frame), which predates this issue and belongs to the idle-upload work in #16. WebGPU was not measured; its shadows stay disabled because the shadow map is only wired for WebGLRenderer.
 
 ## Preview limits
 

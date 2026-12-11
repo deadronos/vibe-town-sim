@@ -45,6 +45,8 @@ export interface City extends RegionalCity {
   revision: number;
   tick: number;
   cash: number;
+  /** External grant the city opened with; the only money that is neither taxed nor borrowed. */
+  grant: number;
   land: string[];
 }
 export type Command =
@@ -79,13 +81,16 @@ export type Result =
   | { ok: true; revision: number; changes: Change[]; road?: RoadBuild }
   | { ok: false; revision: number; reason: string };
 
-export function createCity(seed: number): City {
+export const STARTING_GRANT = 280_000;
+
+export function createCity(seed: number, grant = STARTING_GRANT): City {
   return {
     version: 2,
     seed,
     revision: 0,
     tick: 0,
-    cash: 280_000,
+    cash: grant,
+    grant,
     land: ["1,1"],
     economy: newEconomy(),
     region: newRegion(),
@@ -114,9 +119,14 @@ function validPoint(point: unknown): point is Point {
 export function restore(raw: unknown): City {
   if (!raw || typeof raw !== "object") throw new Error("Missing regional checkpoint");
   const city = raw as City;
+  // Checkpoints written before openings had a grant were all funded at the sandbox rate.
+  if (city.grant === undefined) city.grant = STARTING_GRANT;
   if (
     city.version !== 2 ||
-    ![city.seed, city.tick, city.revision, city.cash, city.nextId].every(Number.isSafeInteger) ||
+    ![city.seed, city.tick, city.revision, city.cash, city.grant, city.nextId].every(
+      Number.isSafeInteger,
+    ) ||
+    city.grant < 0 ||
     city.tick < 0 ||
     city.revision < 0 ||
     city.nextId < 1 ||
@@ -252,7 +262,7 @@ export function restore(raw: unknown): City {
   if (
     !Object.values(economy.balances).every(Number.isSafeInteger) ||
     Object.values(economy.balances).reduce((sum, amount) => sum + amount, 0) !== 0 ||
-    city.cash !== 280_000 + economy.receipts - economy.expenses ||
+    city.cash !== city.grant + economy.receipts - economy.expenses ||
     (economy.balances.city ?? 0) !== economy.receipts - economy.expenses
   )
     throw new Error("Invalid city ledger balance");

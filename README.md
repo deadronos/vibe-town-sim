@@ -30,3 +30,5 @@ Juniper Reach opens with an industrial town. **Start a new city** offers Cedar C
 - Regional **Save** writes an isolated IndexedDB checkpoint. The regional game opens the saved checkpoint on a normal reload. **Export** downloads a JSON checkpoint and **Import** validates it before replacing the active session. The regional format requires a new city or an imported regional checkpoint.
 
 [Regional implementation and verification notes](docs/rewrite-plan/regional-preview.md) list benchmark commands and the current preview limits.
+
+[Base-game parity matrix and staged scenarios](docs/parity-matrix.md) record the feature-family gap to Cities: Skylines II and the decisions awaiting owner sign-off.
