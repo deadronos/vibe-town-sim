@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCity, execute, snapshot, restore } from "../src/core/sim/city.ts";
+import { regionSummary } from "../src/core/sim/region.ts";
+import { landId, distance } from "../src/core/world/terrain.ts";
+import { services } from "../src/core/sim/development.ts";
 
 test("regional commands replay exactly across checkpoint boundaries", () => {
   const commands = [
@@ -303,4 +306,91 @@ test("overlapping carriageways are rejected without charging the city", () => {
   assert.equal(execute(city, road(-680, -350)).ok, false);
   assert.deepEqual(snapshot(city), before);
   assert.equal(execute(city, road(-500, -350)).ok, true);
+});
+
+test("utility shortages are reported per district and per utility, then recover", () => {
+  const city = createCity(7);
+  const act = (command) => {
+    const reply = execute(city, command);
+    assert.ok(reply.ok, JSON.stringify(command) + " -> " + reply.reason);
+  };
+  // Two districts: the west tile (1,1) and the adjacent north tile (1,0).
+  act({ kind: "purchase", tile: "1,0" });
+  const west = (() => {
+    act({
+      kind: "road",
+      points: [
+        { x: -800, z: -600 },
+        { x: -400, z: -600 },
+      ],
+      road: "street",
+    });
+    return city.roads.at(-1).id;
+  })();
+  const north = (() => {
+    act({
+      kind: "road",
+      points: [
+        { x: -800, z: -2500 },
+        { x: -400, z: -2500 },
+      ],
+      road: "street",
+    });
+    return city.roads.at(-1).id;
+  })();
+  act({ kind: "zone", roadId: west, zone: "homes", side: "both" });
+  act({ kind: "zone", roadId: north, zone: "homes", side: "both" });
+  const homes = city.parcels.filter((parcel) => parcel.zone === "homes");
+  assert.ok(homes.length > 10);
+  assert.ok(homes.some((parcel) => landId(parcel) === "1,1"));
+  assert.ok(homes.some((parcel) => landId(parcel) === "1,0"));
+
+  // West district has water + sewage but no power; north has power + sewage but no water.
+  act({ kind: "facility", at: { x: -700, z: -700 }, service: "water" });
+  act({ kind: "facility", at: { x: -660, z: -700 }, service: "sewage" });
+  act({ kind: "facility", at: { x: -700, z: -2600 }, service: "power" });
+  act({ kind: "facility", at: { x: -660, z: -2600 }, service: "sewage" });
+  act({ kind: "step", count: 120 });
+
+  const scarce = regionSummary(city);
+  const westDistrict = scarce.districts.find((district) => district.tile === "1,1");
+  const northDistrict = scarce.districts.find((district) => district.tile === "1,0");
+  // Each district reports its own missing utility, not a shared ratio.
+  assert.ok(westDistrict.shortage.power > 0, "west is short of power");
+  assert.equal(westDistrict.shortage.water, 0);
+  assert.equal(westDistrict.shortage.sewage, 0);
+  assert.ok(northDistrict.shortage.water > 0, "north is short of water");
+  assert.equal(northDistrict.shortage.power, 0);
+  assert.equal(northDistrict.shortage.sewage, 0);
+  // Nothing can develop while each district lacks a utility.
+  assert.equal(city.parcels.filter((parcel) => parcel.built).length, 0);
+
+  // Add the missing utility to each district and confirm both recover.
+  act({ kind: "facility", at: { x: -620, z: -700 }, service: "power" });
+  act({ kind: "facility", at: { x: -620, z: -2600 }, service: "water" });
+  act({ kind: "step", count: 120 });
+  const recovered = regionSummary(city);
+  for (const district of recovered.districts) {
+    assert.equal(district.shortage.power, 0);
+    assert.equal(district.shortage.water, 0);
+    assert.equal(district.shortage.sewage, 0);
+  }
+  assert.ok(city.parcels.filter((parcel) => parcel.built).length > 10);
+
+  // A park only serves lots inside its catchment: the west district is covered, the north is not.
+  act({ kind: "facility", at: { x: -600, z: -700 }, service: "park" });
+  const covered = regionSummary(city);
+  const park = city.facilities.find((facility) => facility.service === "park");
+  assert.ok(covered.districts.find((district) => district.tile === "1,1").served > 0);
+  assert.equal(covered.districts.find((district) => district.tile === "1,0").served, 0);
+  assert.ok(
+    homes
+      .filter((parcel) => landId(parcel) === "1,0")
+      .every((parcel) => distance(parcel, park) > 280),
+  );
+
+  // The park carries an operating cost, charged by the monthly upkeep cycle.
+  const before = city.economy.expenses;
+  act({ kind: "step", count: 30 });
+  assert.ok(city.economy.expenses - before >= Math.floor((services.park.upkeep * 30 * 100) / 100));
 });
