@@ -8,6 +8,7 @@ export const PROTOCOL = 1;
 export type Request = { id: number; version: 1 } & (
   | { kind: "initialize"; seed: number; empty?: boolean }
   | { kind: "command"; command: Command }
+  | { kind: "undo" }
   | { kind: "speed"; speed: 0 | 1 | 4 | 16 }
   | { kind: "restore"; checkpoint: unknown }
   | { kind: "checkpoint" }
