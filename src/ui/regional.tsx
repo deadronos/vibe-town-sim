@@ -1,14 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { distance, landId, mix, type Point } from "../core/world/terrain.ts";
-import {
-  BRIDGE_COST,
-  roadLength,
-  segmentElevation,
-  streets,
-  type Road,
-  type RoadClass,
-} from "../core/network/roads.ts";
+import { landId, mix, type Point } from "../core/world/terrain.ts";
+import { roadLength, streets, type Road, type RoadClass } from "../core/network/roads.ts";
+import { planRoad, type RoadPlan, type RoadSite } from "../core/sim/road-plan.ts";
 import {
   services,
   zones,
@@ -42,6 +36,7 @@ let panel: Panel = {
   region: null,
   debt: 0,
   refinancing: false,
+  canUndo: false,
 };
 const listeners = new Set<() => void>();
 const pending = new Map<number, (reply: Reply) => void>();
@@ -118,7 +113,7 @@ function App() {
   const [service, setService] = useState<Service>("power");
   const [notice, setNotice] = useState("Choose a building, road or tool to begin.");
   const [opening, setOpening] = useState("7");
-  const [previewData, setPreviewData] = useState<{ length: number; grade: number; cost: number }>();
+  const [previewData, setPreviewData] = useState<RoadPlan>();
   const onHover = useRef<(point?: Point, id?: number) => void>(() => {});
   const [speed, setSpeed] = useState<0 | 1 | 4 | 16>(0);
   const [overview, setOverview] = useState(false);
@@ -192,15 +187,24 @@ function App() {
       return;
     }
     const points = gesture(vertices);
-    if (
-      await request(
-        { kind: "command", command: { kind: "road", points, road, bridge } },
-        "Road built",
-      )
-    ) {
-      setAnchor([point]);
-    }
+    const reply = await send({
+      kind: "command",
+      command: { kind: "road", points, road, bridge },
+    });
     viewport?.preview([], bridge);
+    setPreviewData(undefined);
+    if (reply.kind !== "ack") return;
+    if (!reply.result.ok) return setNotice(reply.result.reason);
+    const build = reply.result.road;
+    if (!build) return setNotice("Road built");
+    setNotice(
+      build.rejected.length
+        ? `Road built for $${build.cost.toLocaleString()}; ${build.rejected.length} tiles rejected (${build.rejected
+            .map((rejection) => `${rejection.tile}: ${rejection.reason}`)
+            .join("; ")})`
+        : "Road built",
+    );
+    setAnchor([build.points.at(-1)!]);
   };
 
   onHover.current = (point, id) => {
@@ -211,31 +215,25 @@ function App() {
       setPreviewData(undefined);
       return;
     }
-    const points = gesture([...anchor, point]);
-    const length = roadLength(points);
-    if (length < 1) return;
-    let grade = 0;
-    for (let i = 1; i < points.length; i++) {
-      const meters = distance(points[i - 1], points[i]);
-      const divisions = Math.max(1, Math.ceil(meters / 12));
-      for (let j = 1; j <= divisions; j++) {
-        grade = Math.max(
-          grade,
-          Math.abs(
-            segmentElevation(city.seed, points, i, j / divisions, bridge) -
-              segmentElevation(city.seed, points, i, (j - 1) / divisions, bridge),
-          ) /
-            (meters / divisions),
-        );
-      }
-    }
-    viewport?.preview(points, bridge, grade <= 0.19);
-    setPreviewData({
-      length,
-      grade,
-      cost: Math.round(length * (streets[road].cost + (bridge ? BRIDGE_COST : 0))),
-    });
+    const site = roadSite();
+    if (!site) return;
+    const plan = planRoad(site, gesture([...anchor, point]), road, bridge);
+    viewport?.preview(plan.points, bridge, plan.error === undefined);
+    setPreviewData(plan);
   };
+
+  function roadSite(): RoadSite | undefined {
+    if (!lastScene) return undefined;
+    return {
+      seed: city.seed,
+      cash: city.cash,
+      land: city.owned,
+      nodes: lastScene.nodes,
+      roads: lastScene.roads,
+      parcels: lastScene.parcels,
+      facilities: lastScene.facilities,
+    };
+  }
 
   function gesture(vertices: Point[]): Point[] {
     if (tool !== "curve" || vertices.length < 3) return vertices;
@@ -708,15 +706,39 @@ function App() {
                   ? "Choose the curve control point."
                   : "Choose the road endpoint."}
             </p>
-            {previewData && (
-              <dl>
-                <dt>Length</dt>
-                <dd>{Math.round(previewData.length)} m</dd>
-                <dt>Peak grade</dt>
-                <dd>{Math.round(previewData.grade * 100)}%</dd>
-                <dt>Expected cost</dt>
-                <dd>${"{previewData.cost.toLocaleString()}"}</dd>
-              </dl>
+            {previewData?.error ? (
+              <p>{previewData.error}</p>
+            ) : (
+              previewData && (
+                <>
+                  <dl>
+                    <dt>Length</dt>
+                    <dd>{Math.round(previewData.length)} m</dd>
+                    <dt>Peak grade</dt>
+                    <dd>{Math.round(previewData.grade * 100)}%</dd>
+                    <dt>Expected cost</dt>
+                    <dd>${"{previewData.cost.toLocaleString()}"}</dd>
+                    {previewData.rejected.length > 0 && (
+                      <>
+                        <dt>Full stroke</dt>
+                        <dd>
+                          ${"{previewData.fullCost.toLocaleString()}"} for{" "}
+                          {Math.round(previewData.fullLength)} m
+                        </dd>
+                      </>
+                    )}
+                  </dl>
+                  {previewData.rejected.length > 0 && (
+                    <ul className="rejections" aria-label="Rejected road tiles">
+                      {previewData.rejected.map((rejection) => (
+                        <li key={rejection.tile}>
+                          <strong>{rejection.tile}</strong> {rejection.reason}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </>
+              )
             )}
           </>
         )}
@@ -798,6 +820,9 @@ function App() {
       </aside>
       <footer className="dock">
         <p role="status">{notice}</p>
+        <p className="undo-window" role="note">
+          Edits can be undone until simulation time advances.
+        </p>
         {stats && (
           <div className="demand-bars" aria-label="Zone demand">
             {Object.entries(stats.demand).map(([name, value]) => (
@@ -817,7 +842,13 @@ function App() {
           </div>
         )}
         <nav aria-label="Building tools">
-          <button onClick={() => void undo()}>Undo</button>
+          <button
+            onClick={() => void undo()}
+            disabled={!city.canUndo}
+            title="The undo window closes when simulation time advances"
+          >
+            Undo
+          </button>
           <button aria-pressed={tool === "inspect"} onClick={() => choose("inspect")}>
             Inspect
           </button>

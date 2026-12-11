@@ -41,19 +41,21 @@ function publishPanel(): void {
       region: regionSummary(store.city),
       debt: store.city.debt,
       refinancing: store.city.refinancing,
+      canUndo: store.canUndo(),
       population: buildings.reduce((sum, parcel) => sum + zones[parcel.zone].residents, 0),
     },
   });
 }
 
 function publishScene(): void {
-  const { seed, revision, roads, parcels, facilities } = store.city;
+  const { seed, revision, roads, nodes, parcels, facilities } = store.city;
   post({
     kind: "scene",
     scene: {
       seed,
       revision,
       roads,
+      nodes,
       parcels,
       facilities,
       stops: store.city.region.stops,

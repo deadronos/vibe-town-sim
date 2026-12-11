@@ -223,6 +223,22 @@ dd {
   opacity: 0.4;
   cursor: default;
 }
+.rejections {
+  margin: 0.45rem 0 0;
+  padding-inline-start: 1.15rem;
+  font-size: 0.82rem;
+}
+.rejections strong {
+  font-weight: 600;
+}
+.dock .undo-window {
+  margin-bottom: 0.45rem;
+  padding: 0;
+  background: none;
+  border: 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
 .stop-list {
   display: flex;
   flex-wrap: wrap;
