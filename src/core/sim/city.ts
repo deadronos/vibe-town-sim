@@ -64,8 +64,22 @@ export type Command =
   | { kind: "district"; tile: string; name: string; tax: number; budget: number }
   | { kind: "stop"; at: Point }
   | { kind: "line"; line: LineKind; stops: number[] };
+export type Change =
+  | "roads"
+  | "parcels"
+  | "facilities"
+  | "stops"
+  | "lines"
+  | "districts"
+  | "land"
+  | "tax"
+  | "gateway"
+  | "cash"
+  | "economy"
+  | "tick"
+  | "debt";
 export type Result =
-  | { ok: true; revision: number }
+  | { ok: true; revision: number; changes: Change[] }
   | { ok: false; revision: number; reason: string };
 
 export function createCity(seed: number): City {
@@ -359,18 +373,24 @@ export function restore(raw: unknown): City {
 
 export function execute(city: City, command: Command): Result {
   const reject = (reason: string): Result => ({ ok: false, revision: city.revision, reason });
+  let changes: Change[];
   if (command.kind === "step") {
     if (!Number.isSafeInteger(command.count) || command.count < 1 || command.count > 100_000)
       return reject("Invalid step count");
     const { router, supplied } = prepareEconomy(city);
+    let developed = false;
     for (let day = 0; day < command.count; day++) {
       city.tick++;
       if (city.tick % 3 === 0) {
         const grown = develop(city, supplied);
-        if (grown) synchronizeEconomy(city, router);
+        if (grown) {
+          developed = true;
+          synchronizeEconomy(city, router);
+        }
       }
       economicDay(city, router, supplied);
     }
+    changes = developed ? ["tick", "economy", "cash", "parcels"] : ["tick", "economy", "cash"];
   } else if (command.kind === "road") {
     if (
       !Array.isArray(command.points) ||
@@ -430,6 +450,7 @@ export function execute(city: City, command: Command): Result {
       if (segments) stop.roadId = nearestRoad(stop, segments)!.id;
     }
     transfer(city, "city", "regional", cost, "Road construction");
+    changes = ["roads", "cash", "economy"];
   } else if (command.kind === "upgrade") {
     const road = city.roads.find((road) => road.id === command.roadId);
     if (!road || !Object.hasOwn(streets, command.road))
@@ -446,9 +467,11 @@ export function execute(city: City, command: Command): Result {
     if (city.cash < cost) return reject("Insufficient upgrade funds");
     transfer(city, "city", "regional", cost, "Road upgrade");
     road.kind = command.road;
+    changes = ["roads", "cash"];
     if (city.gateway === road.id && road.kind !== "highway") {
       city.gateway = 0;
       synchronizeEconomy(city, planner(city));
+      changes.push("gateway", "economy");
     }
   } else if (command.kind === "zone") {
     const road = city.roads.find((road) => road.id === command.roadId);
@@ -462,6 +485,7 @@ export function execute(city: City, command: Command): Result {
     const parcels = frontage(city, road, command.zone, command.side, command.brush);
     if (!parcels.length) return reject("No buildable frontage here");
     for (const parcel of parcels) city.parcels.push({ ...parcel, id: city.nextId++ });
+    changes = ["parcels"];
   } else if (command.kind === "facility") {
     if (!validPoint(command.at) || !Object.hasOwn(services, command.service))
       return reject("Invalid facility placement");
@@ -483,6 +507,7 @@ export function execute(city: City, command: Command): Result {
       roadId: road.id,
       service: command.service,
     });
+    changes = ["facilities", "cash"];
   } else if (command.kind === "demolish") {
     const road = city.roads.find((road) => road.id === command.id);
     if (road) {
@@ -494,15 +519,20 @@ export function execute(city: City, command: Command): Result {
       city.region.lines = city.region.lines.filter((line) =>
         line.stops.every((id) => city.region.stops.some((stop) => stop.id === id)),
       );
+      changes = ["roads", "economy"];
     } else if (city.parcels.some((parcel) => parcel.id === command.id)) {
       city.parcels = city.parcels.filter((parcel) => parcel.id !== command.id);
+      changes = ["parcels", "economy"];
     } else if (city.facilities.some((facility) => facility.id === command.id)) {
       city.facilities = city.facilities.filter((facility) => facility.id !== command.id);
+      changes = ["facilities", "economy"];
     } else if (city.region.lines.some((line) => line.id === command.id)) {
       city.region.lines = city.region.lines.filter((line) => line.id !== command.id);
+      changes = ["lines", "economy"];
     } else if (city.region.stops.some((stop) => stop.id === command.id)) {
       city.region.stops = city.region.stops.filter((stop) => stop.id !== command.id);
       city.region.lines = city.region.lines.filter((line) => !line.stops.includes(command.id));
+      changes = ["stops", "economy"];
     } else {
       return reject("Choose an existing road, parcel, facility, stop, or line");
     }
@@ -510,23 +540,27 @@ export function execute(city: City, command: Command): Result {
     if (!Number.isInteger(command.rate) || command.rate < 0 || command.rate > 30)
       return reject("Tax rate must be 0–30%");
     city.tax = command.rate;
+    changes = ["tax"];
   } else if (command.kind === "gateway") {
     const road = city.roads.find((road) => road.id === command.roadId);
     if (road?.kind !== "highway") return reject("Choose a highway for the regional connection");
     if (!road.points.some((point) => point.x < -1_750 || point.z < -1_750))
       return reject("Connect a highway to the western or southern starter-area boundary");
     city.gateway = road.id;
+    changes = ["gateway"];
   } else if (command.kind === "refinance") {
     if (city.cash > 12_000 || city.refinancing)
       return reject("Recovery loan is available once when cash falls below $12,000");
     city.debt = 45_000;
     city.refinancing = true;
     transfer(city, "regional", "city", 40_000, "Recovery loan");
+    changes = ["debt", "cash"];
   } else if (command.kind === "purchase") {
     if (!adjacent(city.land, command.tile)) return reject("Choose unowned land next to your city");
     if (city.cash < LAND_COST) return reject("Insufficient land purchase funds");
     city.land.push(command.tile);
     transfer(city, "city", "regional", LAND_COST, "Land purchase");
+    changes = ["land", "cash"];
   } else if (command.kind === "district") {
     if (
       !city.land.includes(command.tile) ||
@@ -546,6 +580,7 @@ export function execute(city: City, command: Command): Result {
       tax: command.tax,
       budget: command.budget,
     };
+    changes = ["districts"];
   } else if (command.kind === "stop") {
     if (!validPoint(command.at)) return reject("Choose a stop location");
     const road = nearestRoad(command.at, city.roads);
@@ -560,6 +595,7 @@ export function execute(city: City, command: Command): Result {
     if (city.cash < 1_500) return reject("Insufficient stop funds");
     city.region.stops.push({ ...site, id: city.nextId++, roadId: road.id });
     transfer(city, "city", "regional", 1_500, "Transit stop construction");
+    changes = ["stops", "cash"];
   } else if (command.kind === "line") {
     if (
       !Object.hasOwn(vehicles, command.line) ||
@@ -586,13 +622,14 @@ export function execute(city: City, command: Command): Result {
       waitDays: 0,
     });
     transfer(city, "city", "regional", cost, "Transit line construction");
+    changes = ["lines", "cash"];
   } else {
     return reject("Unknown command");
   }
   if (command.kind === "road" || command.kind === "demolish")
     synchronizeEconomy(city, planner(city));
   city.revision += command.kind === "step" ? command.count : 1;
-  return { ok: true, revision: city.revision };
+  return { ok: true, revision: city.revision, changes };
 }
 
 function frontagePoint(point: Point, road: Road): Point {

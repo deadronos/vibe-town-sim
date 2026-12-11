@@ -2,13 +2,14 @@ import { createOpening } from "../core/sim/openings.ts";
 import { roadLength, segmentElevation } from "../core/network/roads.ts";
 import { travelDays } from "../core/network/routes.ts";
 import { distance, mix } from "../core/world/terrain.ts";
-import { createCity, execute, restore, snapshot } from "../core/sim/city.ts";
+import { createCity, restore, snapshot, type Change } from "../core/sim/city.ts";
 import { economicSummary } from "../core/sim/economy.ts";
 import { regionSummary } from "../core/sim/region.ts";
 import { suppliedParcels, zones } from "../core/sim/development.ts";
+import { createStore } from "../core/sim/store.ts";
 import { PROTOCOL, type Reply, type Request } from "./protocol.ts";
 
-let city = createCity(7);
+const store = createStore(7);
 let publishedBuildings = -1;
 let speed: 0 | 1 | 4 | 16 = 0;
 
@@ -23,8 +24,8 @@ function post(
   self.postMessage({ ...message, version: PROTOCOL });
 }
 
-function publish(topology = false): void {
-  const { seed, tick, cash, revision, roads, land, parcels, facilities } = city;
+function publishPanel(): void {
+  const { seed, tick, cash, revision, roads, land, parcels } = store.city;
   const buildings = parcels.filter((parcel) => parcel.built);
   post({
     kind: "panel",
@@ -36,33 +37,55 @@ function publish(topology = false): void {
       roadCount: roads.length,
       owned: land,
       houses: buildings.length,
-      economy: economicSummary(city),
-      region: regionSummary(city),
-      debt: city.debt,
-      refinancing: city.refinancing,
+      economy: economicSummary(store.city),
+      region: regionSummary(store.city),
+      debt: store.city.debt,
+      refinancing: store.city.refinancing,
       population: buildings.reduce((sum, parcel) => sum + zones[parcel.zone].residents, 0),
     },
   });
-  if (topology || publishedBuildings !== buildings.length) {
-    post({
-      kind: "scene",
-      scene: {
-        seed,
-        revision,
-        roads,
-        parcels,
-        facilities,
-        stops: city.region.stops,
-        lines: city.region.lines,
-        supplied: [...suppliedParcels(city)],
-      },
-    });
-    publishedBuildings = buildings.length;
-  }
+}
+
+function publishScene(): void {
+  const { seed, revision, roads, parcels, facilities } = store.city;
+  post({
+    kind: "scene",
+    scene: {
+      seed,
+      revision,
+      roads,
+      parcels,
+      facilities,
+      stops: store.city.region.stops,
+      lines: store.city.region.lines,
+      supplied: [...suppliedParcels(store.city)],
+    },
+  });
+  publishedBuildings = parcels.filter((parcel) => parcel.built).length;
+}
+
+// State areas that change the rendered geometry rather than only the HUD.
+const sceneChanges = new Set<Change>(["roads", "parcels", "facilities", "stops", "lines"]);
+
+function publish(changes?: readonly Change[]): void {
+  const buildings = store.city.parcels.filter((parcel) => parcel.built).length;
+  publishPanel();
+  if (
+    (changes && changes.some((change) => sceneChanges.has(change))) ||
+    publishedBuildings !== buildings
+  )
+    publishScene();
+  publishVehicles();
+}
+
+function publishAll(): void {
+  publishPanel();
+  publishScene();
   publishVehicles();
 }
 
 function publishVehicles(): void {
+  const city = store.city;
   const roads = new Map(city.roads.map((road) => [road.id, road]));
   const vehicles = city.economy.trips.slice(0, 250);
   const poses = new Float32Array(vehicles.length * 7);
@@ -107,10 +130,11 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
   if (data.version !== PROTOCOL) return;
   const { id } = data;
   if (data.kind === "checkpoint") {
-    post({ kind: "checkpoint", id, checkpoint: snapshot(city) });
+    post({ kind: "checkpoint", id, checkpoint: snapshot(store.city) });
     return;
   }
   if (data.kind === "select") {
+    const city = store.city;
     post({
       kind: "selection",
       id,
@@ -125,33 +149,40 @@ self.onmessage = ({ data }: MessageEvent<Request>) => {
   }
   try {
     if (data.kind === "command") {
-      const result = execute(city, data.command);
+      const result = store.dispatch(data.command);
       post({ kind: "ack", id, result });
-      if (result.ok) publish(true);
+      if (result.ok) publish(result.changes);
+      return;
+    }
+    if (data.kind === "undo") {
+      const result = store.undo();
+      post({ kind: "ack", id, result });
+      if (result.ok) publishAll();
       return;
     }
     if (data.kind === "initialize") {
       if (!Number.isSafeInteger(data.seed)) throw new Error("Invalid map seed");
-      city = data.empty ? createCity(data.seed) : createOpening(data.seed);
+      store.replace(data.empty ? createCity(data.seed) : createOpening(data.seed));
     } else if (data.kind === "restore") {
-      city = restore(data.checkpoint);
+      store.replace(restore(data.checkpoint));
     } else {
       if (![0, 1, 4, 16].includes(data.speed)) throw new Error("Invalid simulation speed");
       speed = data.speed;
     }
-    post({ kind: "ack", id, result: { ok: true, revision: city.revision } });
-    publish(data.kind !== "speed");
+    post({ kind: "ack", id, result: { ok: true, revision: store.city.revision, changes: [] } });
+    if (data.kind === "speed") publish();
+    else publishAll();
   } catch (error) {
     post({
       kind: "ack",
       id,
-      result: { ok: false, revision: city.revision, reason: (error as Error).message },
+      result: { ok: false, revision: store.city.revision, reason: (error as Error).message },
     });
   }
 };
 
 setInterval(() => {
   if (speed === 0) return;
-  execute(city, { kind: "step", count: speed });
+  store.dispatch({ kind: "step", count: speed });
   publish();
 }, 250);
