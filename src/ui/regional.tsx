@@ -350,6 +350,13 @@ function App() {
     }
   }
 
+  async function undo() {
+    if (await request({ kind: "undo" }, "Last edit undone")) {
+      setSelection(undefined);
+      setDetail(undefined);
+    }
+  }
+
   const stats = city.economy;
   const roadSelection = selection && "points" in selection ? selection : undefined;
   const year = 1 + Math.floor(city.tick / 360);
@@ -810,6 +817,7 @@ function App() {
           </div>
         )}
         <nav aria-label="Building tools">
+          <button onClick={() => void undo()}>Undo</button>
           <button aria-pressed={tool === "inspect"} onClick={() => choose("inspect")}>
             Inspect
           </button>
