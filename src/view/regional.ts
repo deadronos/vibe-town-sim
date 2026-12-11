@@ -20,6 +20,7 @@ import {
   MeshLambertMaterial,
   MeshStandardMaterial,
   Object3D,
+  PCFShadowMap,
   PerspectiveCamera,
   PlaneGeometry,
   Raycaster,
@@ -36,6 +37,22 @@ import { planner } from "../core/network/routes.ts";
 import { fields, type Field, type Stop } from "../core/sim/region.ts";
 import { zones, type Parcel, type Facility } from "../core/sim/development.ts";
 import type { Scene } from "../worker/protocol.ts";
+import {
+  changedCells,
+  dirtySlots,
+  FOLIAGE_SLOTS,
+  foliageLayout,
+  footprint,
+  ranges,
+  type FoliageSlot,
+} from "./invalidation.ts";
+
+interface LayerEntry {
+  group: Group;
+  slots?: number[];
+  revision?: number;
+  key?: string;
+}
 
 const terrainMaterial = new MeshLambertMaterial({ vertexColors: true });
 export type Layer = "none" | "utilities" | "transit" | "traffic" | Field;
@@ -59,13 +76,31 @@ export async function createViewport(
   const actualBackend =
     "backend" in renderer && "isWebGPUBackend" in renderer.backend ? "webgpu" : "webgl";
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+  // Shadows are baked on demand. Colour and overlay changes must not re-run
+  // the depth pass, so the map only refreshes after geometry changes.
+  const gl = renderer instanceof WebGLRenderer ? renderer : undefined;
+  if (gl) {
+    gl.shadowMap.enabled = true;
+    gl.shadowMap.type = PCFShadowMap;
+    gl.shadowMap.autoUpdate = false;
+    gl.shadowMap.needsUpdate = true;
+  }
   const scene = new ThreeScene();
   scene.background = new Color(0xa3c1c2);
   scene.fog = new Fog(0xa3c1c2, 1_800, 12_000);
   scene.add(new AmbientLight(0xf0eee0, 1.7));
   const sun = new DirectionalLight(0xffe8ba, 2.1);
   sun.position.set(-150, 500, -130);
-  scene.add(sun);
+  sun.castShadow = Boolean(gl);
+  sun.shadow.mapSize.set(1_024, 1_024);
+  sun.shadow.camera.left = -1_500;
+  sun.shadow.camera.right = 1_500;
+  sun.shadow.camera.top = 1_500;
+  sun.shadow.camera.bottom = -1_500;
+  sun.shadow.camera.near = 10;
+  sun.shadow.camera.far = 2_000;
+  sun.target.position.set(-1_000, 0, -1_000);
+  scene.add(sun, sun.target);
   const camera = new PerspectiveCamera(45, 1, 2, 20_000);
   const controls = new OrbitControls(camera, canvas);
   controls.minDistance = 90;
@@ -99,6 +134,7 @@ export async function createViewport(
     new MeshLambertMaterial({ color: 0x327985 }),
   );
   water.rotation.x = -Math.PI / 2;
+  water.receiveShadow = Boolean(gl);
   scene.add(water);
   const grid = new GridHelper(REGION, 4, 0xc6d395, 0xc6d395);
   grid.position.y = 36;
@@ -137,6 +173,10 @@ export async function createViewport(
   let seed: number | undefined;
   let frame = 0;
   let uploads = 0;
+  let staticBytes = 0;
+  let overlayBytes = 0;
+  let shadowBakes = 0;
+  const rebuilt = { roads: 0, lots: 0, foliage: 0 };
   let last = 0;
   let buildings: InstancedMesh | undefined;
   let cars: InstancedMesh | undefined;
@@ -147,8 +187,28 @@ export async function createViewport(
   let previousPoses = new Map<number, { x: number; y: number; z: number }>();
   let poseTime = 0;
   let foliage: [InstancedMesh, InstancedMesh] | undefined;
+  let foliageSlots: FoliageSlot[] = [];
+  let foliageCells = new Set<string>();
+  let foliageSeed: number | undefined;
+  let foliageBuilt = false;
   let firstRender = 0;
   let renderedRevision = -1;
+
+  function bakeShadows(): void {
+    if (!gl) return;
+    gl.shadowMap.needsUpdate = true;
+    shadowBakes++;
+  }
+
+  function invalidationStats() {
+    return {
+      staticUploads: staticBytes,
+      overlayUploads: overlayBytes,
+      shadowBakes,
+      rebuilt: { ...rebuilt },
+      shadows: { enabled: Boolean(gl?.shadowMap.enabled), allocated: Boolean(sun.shadow.map) },
+    };
+  }
 
   if (!benchmark) {
     const loader = new GLTFLoader();
@@ -212,7 +272,9 @@ export async function createViewport(
     }
     geometry.setAttribute("color", new BufferAttribute(new Float32Array(colors), 3));
     geometry.computeVertexNormals();
-    return new Mesh(geometry, terrainMaterial);
+    const mesh = new Mesh(geometry, terrainMaterial);
+    mesh.receiveShadow = Boolean(gl);
+    return mesh;
   }
 
   function kit(): void {
@@ -236,7 +298,10 @@ export async function createViewport(
       buildings.setColorAt(i, new Color([0xeac994, 0xbe775a, 0xa7aca5, 0xcfd2b7][i % 4]));
     }
     uploads += 10_000 * 76;
+    staticBytes += 10_000 * 76;
+    buildings.castShadow = buildings.receiveShadow = Boolean(gl);
     scene.add(buildings);
+    bakeShadows();
     if (!cars) {
       cars = new InstancedMesh(
         new BoxGeometry(5, 2, 3),
@@ -250,7 +315,9 @@ export async function createViewport(
 
   function update(model: Scene): void {
     latest = model;
+    let geometry = false;
     if (seed !== model.seed) {
+      geometry = true;
       for (const chunk of chunks) {
         chunk.near.geometry.dispose();
         chunk.far.geometry.dispose();
@@ -278,6 +345,7 @@ export async function createViewport(
       if (changed.has(id)) continue;
       disposeRoad(entry.group);
       roadMeshes.delete(id);
+      geometry = true;
     }
     for (const road of roads) {
       const key = JSON.stringify(road);
@@ -294,9 +362,12 @@ export async function createViewport(
         ribbon(road.points, style.width * 0.72, road.bridge, 0.16),
         roadMaterial,
       );
+      shoulder.receiveShadow = asphalt.receiveShadow = Boolean(gl);
       group.add(shoulder, asphalt);
       roadMeshes.set(road.id, { group, key });
       roadGroup.add(group);
+      geometry = true;
+      rebuilt.roads++;
     }
 
     const active = new Set<number>();
@@ -306,154 +377,246 @@ export async function createViewport(
       if (lots.get(lot.id)?.key === key) continue;
       lots.get(lot.id)?.group.removeFromParent();
       const group = makeLot(lot);
+      group.traverse((object) => {
+        if (object instanceof Mesh) object.castShadow = object.receiveShadow = Boolean(gl);
+      });
       lotGroup.add(group);
       lots.set(lot.id, { group, key });
+      geometry = true;
+      rebuilt.lots++;
     }
     for (const [id, item] of lots) {
       if (active.has(id)) continue;
       item.group.removeFromParent();
       lots.delete(id);
+      geometry = true;
     }
-    if (!benchmark) drawFoliage(model);
+    if (!benchmark) geometry = drawFoliage(model) || geometry;
+    if (geometry) bakeShadows();
     drawLayer();
   }
 
-  function drawFoliage(model: Scene) {
-    const footprint = new Set<string>();
-    const mark = (x: number, z: number) =>
-      footprint.add(`${Math.round(x / 21)},${Math.round(z / 21)}`);
-    for (const lot of [...model.parcels, ...model.facilities]) mark(lot.x, lot.z);
-    for (const road of model.roads) {
-      for (let index = 1; index < road.points.length; index++) {
-        const a = road.points[index - 1];
-        const b = road.points[index];
-        const pieces = Math.ceil(Math.hypot(a.x - b.x, a.z - b.z) / 10);
-        for (let part = 0; part <= pieces; part++)
-          mark(a.x + ((b.x - a.x) * part) / pieces, a.z + ((b.z - a.z) * part) / pieces);
-      }
-    }
+  function drawFoliage(model: Scene): boolean {
     if (!foliage) {
-      foliage = [
-        new InstancedMesh(tree, material(0xffffff), 3_200),
-        new InstancedMesh(trunk, material(0x675c46), 3_200),
-      ];
+      const canopy = new InstancedMesh(tree, material(0xffffff), FOLIAGE_SLOTS);
+      const stems = new InstancedMesh(trunk, material(0x675c46), FOLIAGE_SLOTS);
+      foliage = [canopy, stems];
+      canopy.count = stems.count = FOLIAGE_SLOTS;
+      canopy.castShadow = stems.castShadow = Boolean(gl);
+      const color = new Color();
+      for (let index = 0; index < FOLIAGE_SLOTS; index++) {
+        color.set([0x2f624d, 0x47775d, 0x6e875a, 0x51704d][index % 4]);
+        canopy.setColorAt(index, color);
+      }
+      canopy.instanceColor!.needsUpdate = true;
+      staticBytes += FOLIAGE_SLOTS * 12;
       scene.add(...foliage);
     }
     const [canopy, stems] = foliage;
-    let count = 0;
-    for (let index = 0; index < 3_200; index++) {
-      const local = index < 2_400;
-      const range = local ? 2_050 : 7_800;
-      const x = hash(index * 5 + model.seed) * range - range / 2 - (local ? 520 : 0);
-      const z = hash(index * 7 + model.seed + 1) * range - range / 2 - (local ? 670 : 0);
-      const y = height(model.seed, { x, z });
-      if (y < 4 || footprint.has(`${Math.round(x / 21)},${Math.round(z / 21)}`)) continue;
-      if (local && Math.sin(x / 85) * Math.sin(z / 93) < -0.25) continue;
-      const size = 6 + hash(index * 11) * 11;
-      dummy.rotation.set(0, 0, 0);
-      dummy.position.set(x, y + size / 2, z);
-      dummy.scale.set(1.5, size, 1.5);
-      dummy.updateMatrix();
-      stems.setMatrixAt(count, dummy.matrix);
-      dummy.position.y = y + size * 0.91;
-      dummy.scale.set(size * 0.36, size * 0.9, size * 0.36);
-      dummy.updateMatrix();
-      canopy.setMatrixAt(count, dummy.matrix);
-      canopy.setColorAt(count, new Color([0x2f624d, 0x47775d, 0x6e875a, 0x51704d][index % 4]));
-      count++;
+    if (foliageSeed !== model.seed) {
+      // Slots keep their index across a seed change, so every slot is rewritten
+      // rather than laid out again and compacted.
+      foliageSlots = foliageLayout(model.seed);
+      foliageSeed = model.seed;
+      foliageCells = new Set();
+      foliageBuilt = false;
     }
-    canopy.count = stems.count = count;
-    canopy.instanceMatrix.needsUpdate = stems.instanceMatrix.needsUpdate = true;
-    canopy.instanceColor!.needsUpdate = true;
+    const cells = footprint([...model.parcels, ...model.facilities], model.roads);
+    const changed = changedCells(foliageCells, cells);
+    if (foliageBuilt && changed.size === 0) return false;
+    const full = !foliageBuilt;
+    const indices = full ? [...foliageSlots.keys()] : dirtySlots(foliageSlots, changed);
+    for (const index of indices) {
+      const slot = foliageSlots[index];
+      writeFoliage(index, slot, !slot.eligible || cells.has(slot.cell));
+    }
+    foliageCells = cells;
+    foliageBuilt = true;
+    if (full) {
+      canopy.instanceMatrix.clearUpdateRanges();
+      stems.instanceMatrix.clearUpdateRanges();
+      canopy.instanceMatrix.needsUpdate = stems.instanceMatrix.needsUpdate = true;
+      staticBytes += FOLIAGE_SLOTS * 64 * 2;
+      rebuilt.foliage += FOLIAGE_SLOTS;
+    } else if (indices.length) {
+      for (const range of ranges(indices)) {
+        canopy.instanceMatrix.addUpdateRange(range.start * 16, range.count * 16);
+        stems.instanceMatrix.addUpdateRange(range.start * 16, range.count * 16);
+      }
+      canopy.instanceMatrix.needsUpdate = stems.instanceMatrix.needsUpdate = true;
+      staticBytes += indices.length * 64 * 2;
+      rebuilt.foliage += indices.length;
+    }
+    return full || indices.length > 0;
   }
 
-  function drawLayer(): void {
-    for (const object of overlay.children) {
-      if (object instanceof InstancedMesh) object.dispose();
+  function writeFoliage(index: number, slot: FoliageSlot, hidden: boolean): void {
+    const [canopy, stems] = foliage!;
+    const y = hidden ? -1_000 : slot.y;
+    const scale = hidden ? 0 : 1;
+    dummy.rotation.set(0, 0, 0);
+    dummy.position.set(slot.x, y + slot.size / 2, slot.z);
+    dummy.scale.set(1.5 * scale, slot.size * scale, 1.5 * scale);
+    dummy.updateMatrix();
+    stems.setMatrixAt(index, dummy.matrix);
+    dummy.position.y = y + slot.size * 0.91;
+    dummy.scale.set(slot.size * 0.36 * scale, slot.size * 0.9 * scale, slot.size * 0.36 * scale);
+    dummy.updateMatrix();
+    canopy.setMatrixAt(index, dummy.matrix);
+  }
+
+  const layerCache = new Map<Layer, LayerEntry>();
+
+  function layerGroup(layer: Layer): LayerEntry {
+    let entry = layerCache.get(layer);
+    if (!entry) {
+      entry = { group: new Group() };
+      entry.group.visible = false;
+      (layer === "traffic" || layer === "transit" ? transit : overlay).add(entry.group);
+      layerCache.set(layer, entry);
     }
-    for (const object of transit.children) {
-      if (object instanceof ThreeLine) {
-        object.geometry.dispose();
-        (object.material as LineBasicMaterial).dispose();
+    return entry;
+  }
+
+  function clearLayer(entry: LayerEntry): void {
+    for (const child of entry.group.children) {
+      if (child instanceof InstancedMesh) child.dispose();
+      else if (child instanceof ThreeLine) {
+        child.geometry.dispose();
+        (child.material as LineBasicMaterial).dispose();
       }
     }
-    overlay.clear();
-    transit.clear();
-    if (!latest || activeLayer === "none") return;
-    const model = latest;
-    if (activeLayer === "traffic") {
-      const queued = new Map(traffic.map((row) => [row.id, row.queued]));
-      for (const road of model.roads) {
-        const length = queued.get(road.id);
-        if (!length) continue;
+    entry.group.clear();
+  }
+
+  function sameSlots(
+    slots: number[] | undefined,
+    parcels: readonly { id: number; x: number; z: number }[],
+  ): boolean {
+    if (!slots || slots.length !== parcels.length * 3) return false;
+    for (let index = 0; index < parcels.length; index++) {
+      if (
+        slots[index * 3] !== parcels[index].id ||
+        slots[index * 3 + 1] !== parcels[index].x ||
+        slots[index * 3 + 2] !== parcels[index].z
+      )
+        return false;
+    }
+    return true;
+  }
+
+  function drawMarkers(model: Scene, layer: "utilities" | Field): void {
+    const entry = layerGroup(layer);
+    if (!sameSlots(entry.slots, model.parcels)) {
+      clearLayer(entry);
+      const markers = new InstancedMesh(box, material(0xffffff), model.parcels.length);
+      for (const [index, lot] of model.parcels.entries()) {
+        dummy.rotation.set(0, 0, 0);
+        dummy.position.set(lot.x, height(model.seed, lot) + 1, lot.z);
+        dummy.scale.set(33, 0.9, 33);
+        dummy.updateMatrix();
+        markers.setMatrixAt(index, dummy.matrix);
+      }
+      entry.group.add(markers);
+      entry.slots = model.parcels.flatMap((lot) => [lot.id, lot.x, lot.z]);
+      entry.revision = undefined;
+      staticBytes += model.parcels.length * 64;
+    }
+    const markers = entry.group.children[0] as InstancedMesh | undefined;
+    // Only colours changed: repaint the instance colours and leave the
+    // static matrices, depth map and terrain buffers untouched.
+    if (!markers || entry.revision === model.revision) return;
+    if (!markers.instanceColor) {
+      entry.revision = model.revision;
+      return;
+    }
+    const supplied = new Set(model.supplied);
+    for (const [index, lot] of model.parcels.entries()) {
+      const value =
+        layer === "utilities" ? Number(supplied.has(lot.id)) : fields(model, lot)[layer] / 100;
+      const color =
+        layer === "utilities"
+          ? new Color(value ? 0x54d7ba : 0xe46663)
+          : new Color(0x6268e9).lerp(new Color(0xf5aa48), value);
+      markers.setColorAt(index, color);
+    }
+    markers.instanceColor!.needsUpdate = true;
+    entry.revision = model.revision;
+    overlayBytes += model.parcels.length * 12;
+  }
+
+  function drawTraffic(model: Scene): void {
+    const entry = layerGroup("traffic");
+    const key = `${JSON.stringify(traffic)}|${model.roads.map((road) => road.id).join(",")}`;
+    if (entry.key === key) return;
+    clearLayer(entry);
+    entry.key = key;
+    const queued = new Map(traffic.map((row) => [row.id, row.queued]));
+    for (const road of model.roads) {
+      const length = queued.get(road.id);
+      if (!length) continue;
+      const points = road.points.map(
+        (point, i) =>
+          new Vector3(
+            point.x,
+            segmentElevation(model.seed, road.points, Math.max(1, i), i ? 1 : 0, road.bridge) + 4,
+            point.z,
+          ),
+      );
+      entry.group.add(
+        new ThreeLine(
+          new BufferGeometry().setFromPoints(points),
+          new LineBasicMaterial({ color: length >= 5 ? 0xf45c55 : 0xffcb77, depthTest: false }),
+        ),
+      );
+    }
+  }
+
+  function drawTransit(model: Scene): void {
+    const entry = layerGroup("transit");
+    const key = `${JSON.stringify(model.lines)}|${JSON.stringify(model.stops)}|${model.roads
+      .map((road) => road.id)
+      .join(",")}`;
+    if (entry.key === key) return;
+    clearLayer(entry);
+    entry.key = key;
+    const router = planner({ roads: model.roads, nodes: [], nextId: 0 });
+    for (const line of model.lines) {
+      const stops = line.stops.map((id) => model.stops.find((stop) => stop.id === id)!);
+      const edges = new Set<number>();
+      for (let i = 1; i < stops.length; i++) {
+        for (const id of router.route(stops[i - 1].roadId, stops[i].roadId) ?? []) edges.add(id);
+      }
+      for (const id of edges) {
+        const road = router.roads.get(id)!;
         const points = road.points.map(
           (point, i) =>
             new Vector3(
               point.x,
-              segmentElevation(model.seed, road.points, Math.max(1, i), i ? 1 : 0, road.bridge) + 4,
+              segmentElevation(model.seed, road.points, Math.max(1, i), i ? 1 : 0, road.bridge) + 5,
               point.z,
             ),
         );
-        transit.add(
+        entry.group.add(
           new ThreeLine(
             new BufferGeometry().setFromPoints(points),
-            new LineBasicMaterial({ color: length >= 5 ? 0xf45c55 : 0xffcb77, depthTest: false }),
+            new LineBasicMaterial({
+              color: line.kind === "bus" ? 0xfbce71 : 0x99edf1,
+              depthTest: false,
+            }),
           ),
         );
       }
-      return;
     }
-    if (activeLayer === "transit") {
-      const router = planner({ roads: model.roads, nodes: [], nextId: 0 });
-      for (const line of model.lines) {
-        const stops = line.stops.map((id) => model.stops.find((stop) => stop.id === id)!);
-        const edges = new Set<number>();
-        for (let i = 1; i < stops.length; i++) {
-          for (const id of router.route(stops[i - 1].roadId, stops[i].roadId) ?? []) edges.add(id);
-        }
-        for (const id of edges) {
-          const road = router.roads.get(id)!;
-          const points = road.points.map(
-            (point, i) =>
-              new Vector3(
-                point.x,
-                segmentElevation(model.seed, road.points, Math.max(1, i), i ? 1 : 0, road.bridge) +
-                  5,
-                point.z,
-              ),
-          );
-          transit.add(
-            new ThreeLine(
-              new BufferGeometry().setFromPoints(points),
-              new LineBasicMaterial({
-                color: line.kind === "bus" ? 0xfbce71 : 0x99edf1,
-                depthTest: false,
-              }),
-            ),
-          );
-        }
-      }
-      return;
-    }
-    const supplied = new Set(model.supplied);
-    const markers = new InstancedMesh(box, material(0xffffff), model.parcels.length);
-    for (let index = 0; index < model.parcels.length; index++) {
-      const lot = model.parcels[index];
-      const value =
-        activeLayer === "utilities"
-          ? Number(supplied.has(lot.id))
-          : fields(model, lot)[activeLayer] / 100;
-      const color =
-        activeLayer === "utilities"
-          ? new Color(value ? 0x54d7ba : 0xe46663)
-          : new Color(0x6268e9).lerp(new Color(0xf5aa48), value);
-      dummy.position.set(lot.x, height(model.seed, lot) + 1, lot.z);
-      dummy.scale.set(33, 0.9, 33);
-      dummy.updateMatrix();
-      markers.setMatrixAt(index, dummy.matrix);
-      markers.setColorAt(index, color);
-    }
-    overlay.add(markers);
+  }
+
+  function drawLayer(): void {
+    for (const [name, entry] of layerCache) entry.group.visible = name === activeLayer;
+    if (!latest || activeLayer === "none") return;
+    const model = latest;
+    if (activeLayer === "traffic") drawTraffic(model);
+    else if (activeLayer === "transit") drawTransit(model);
+    else drawMarkers(model, activeLayer);
   }
 
   function makeLot(lot: Parcel | Facility | Stop): Group {
@@ -548,6 +711,7 @@ export async function createViewport(
     geometry.setAttribute("position", new BufferAttribute(new Float32Array(positions), 3));
     geometry.computeVertexNormals();
     uploads += positions.length * 8;
+    staticBytes += positions.length * 8;
     return geometry;
   }
 
@@ -755,8 +919,13 @@ export async function createViewport(
       vehiclePaused = paused;
       samples.length = 0;
       uploads = 0;
+      staticBytes = 0;
+      overlayBytes = 0;
+      shadowBakes = 0;
+      rebuilt.roads = rebuilt.lots = rebuilt.foliage = 0;
       frame = 0;
     },
+    stats: invalidationStats,
     measurements() {
       return {
         samples: [...samples],
@@ -767,6 +936,7 @@ export async function createViewport(
         uploads,
         calls: renderer.info.render.calls,
         geometry: renderer.info.memory.geometries,
+        ...invalidationStats(),
       };
     },
     dispose() {
