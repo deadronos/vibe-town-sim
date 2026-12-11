@@ -9,6 +9,7 @@ import {
   type regionSummary,
 } from "../core/sim/region.ts";
 import type { Command } from "../core/sim/city.ts";
+import { utilities } from "../core/sim/development.ts";
 import type { Layer } from "../view/regional.ts";
 
 type Run = (command: Command, message: string) => Promise<boolean>;
@@ -84,6 +85,8 @@ function DistrictForm({ policy, run }: { policy: Summary["districts"][number]; r
         <dd>{policy.residents}</dd>
         <dt>Jobs</dt>
         <dd>{policy.jobs}</dd>
+        <dt>Residents served by a park</dt>
+        <dd>{policy.served}</dd>
       </dl>
       <label>
         Name
@@ -160,7 +163,8 @@ export function LayersPanel({
             <thead>
               <tr>
                 <th>Utility</th>
-                <th>Capacity</th>
+                <th>Production</th>
+                <th>Demand</th>
                 <th>Short</th>
               </tr>
             </thead>
@@ -169,11 +173,28 @@ export function LayersPanel({
                 <tr key={row.service}>
                   <td>{row.service}</td>
                   <td>{row.capacity}</td>
+                  <td>{row.demand}</td>
                   <td>{row.shortage}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {data.districts.some((district) =>
+            utilities.some((service) => district.shortage[service] > 0),
+          ) ? (
+            <ul>
+              {data.districts
+                .filter((district) => utilities.some((service) => district.shortage[service] > 0))
+                .map((district) => {
+                  const scarce = utilities.filter((service) => district.shortage[service] > 0);
+                  return (
+                    <li key={district.tile}>
+                      {district.name} is short of {scarce.join(" and ")}
+                    </li>
+                  );
+                })}
+            </ul>
+          ) : null}
         </>
       ) : layer === "traffic" ? (
         <>

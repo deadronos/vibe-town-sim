@@ -471,7 +471,8 @@ export async function createViewport(
       group.add(sign);
       return group;
     }
-    const dimensions = "zone" in lot ? zones[lot.zone] : { size: 10, color: 0x639f9d };
+    const color = "service" in lot && lot.service === "park" ? 0x6bbf6b : 0x639f9d;
+    const dimensions = "zone" in lot ? zones[lot.zone] : { size: 10, color };
     group.rotation.y = "angle" in lot ? lot.angle : 0;
     const base = new Mesh(box, material(0xabb88b));
     base.scale.set(28, 0.35, 28);
