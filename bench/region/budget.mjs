@@ -74,6 +74,16 @@ try {
 
   const wait = (ms) => page.waitForTimeout(ms);
 
+  // Dense frames take a second on software rasterisation, so give the window
+  // time to collect enough intervals for a percentile.
+  const settle = async () => {
+    for (let waited = 0; waited < 15_000; waited += 500) {
+      const count = await page.evaluate(() => window.regionalQA.view.measurements().samples.length);
+      if (count >= 8) return;
+      await wait(500);
+    }
+  };
+
   const record = async (map, workload, extra = {}) => {
     const result = await page.evaluate(() => ({
       ...window.regionalQA.view.measurements(),
@@ -148,32 +158,45 @@ try {
       ? [-450, -480, -510, -540, -570, -750, -1_140]
       : [-450, -480, -510, -540, -570, -600, -630];
 
+  // Static workloads share one deterministic low camera over the city centre.
   const maps = [
-    ["starter", "?qa&seed=7", undefined],
-    ["dense", "?qa&seed=7", denseCity()],
+    ["starter", "?qa&seed=7", undefined, { x: -660, z: -760 }],
+    ["dense", "?qa&seed=7", denseCity(), { x: -1_060, z: -1_230 }],
   ];
 
-  for (const [map, query, checkpoint] of maps) {
+  for (const [map, query, checkpoint, target] of maps) {
     const scene = await start(query, checkpoint);
-
-    // Paused: settle the vehicle interpolation, then sample untouched frames.
     await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 0 }));
     await wait(800);
+    await page.evaluate((target) => window.regionalQA.view.cameraAt(target, "low"), target);
+    await wait(500);
+
+    // Paused: sample untouched frames from the fixed camera.
     await reset();
     await wait(interval);
+    await settle();
     await record(map, "paused", scene);
 
-    // Orbiting: the low camera route rotates while nothing is edited.
+    // Orbiting: the built-in low route circles the map origin while nothing
+    // is edited, so on the dense fixture it sweeps the city and open land.
+    // One full revolution warms the chunk LOD cache (19 s at this route), so
+    // the recorded window is steady state rather than first-visit uploads.
+    await reset("low", false);
+    await wait(19_000);
     await reset("low", false);
     await wait(interval);
+    await settle();
     await record(map, "orbiting", scene);
     await reset();
+    await page.evaluate((target) => window.regionalQA.view.cameraAt(target, "low"), target);
+    await wait(500);
 
     // 4x: the worker ticks four days every publish while the camera is still.
     await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 4 }));
     await wait(800);
     await reset();
     await wait(interval);
+    await settle();
     await record(map, "4x", scene);
     await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 0 }));
     await wait(1_000);
