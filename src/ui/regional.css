@@ -50,6 +50,10 @@ canvas {
   display: block;
   touch-action: none;
 }
+canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
 .hud,
 .inspector,
 .dock nav,
@@ -111,6 +115,7 @@ small {
 }
 .inspector select {
   margin-left: 0.35rem;
+  max-width: calc(100% - 0.35rem);
 }
 dl {
   display: grid;
@@ -143,6 +148,9 @@ dd {
 }
 .dock nav {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  max-width: calc(100vw - 2rem);
   gap: 0.4rem;
   padding: 0.55rem;
 }
@@ -159,6 +167,7 @@ dd {
   color: var(--muted);
   padding: 0.35rem 0.6rem;
   font-size: 0.75rem;
+  pointer-events: none;
 }
 @media (max-width: 850px) {
   .map-help {
@@ -167,13 +176,9 @@ dd {
   .hud {
     flex-wrap: wrap;
   }
-  .inspector {
-    top: 7.5rem;
-    width: min(15rem, 55vw);
-  }
 }
 .inspector {
-  max-height: calc(100vh - 13rem);
+  max-height: calc(100vh - 26rem);
   overflow: auto;
 }
 .inspector details {
@@ -257,6 +262,11 @@ dd {
   font-size: 0.75rem;
   color: var(--muted);
 }
+.drivers {
+  padding-inline-start: 1.15rem;
+  font-size: 0.78rem;
+  margin: 0.35rem 0 0.65rem;
+}
 .stop-list {
   display: flex;
   flex-wrap: wrap;
@@ -266,6 +276,13 @@ dd {
 .inspector a {
   color: var(--accent);
   text-underline-offset: 0.15em;
+}
+@media (max-width: 850px) {
+  .inspector {
+    top: 11.5rem;
+    width: min(15rem, 55vw);
+    max-height: calc(100vh - 26rem);
+  }
 }
 @media (max-width: 740px) {
   .dock {
@@ -281,5 +298,12 @@ dd {
   }
   .hud {
     inset: 0.65rem 0.65rem auto;
+  }
+  .hud nav button,
+  .dock button {
+    min-height: 44px;
+  }
+  .inspector {
+    max-height: calc(100vh - 35rem);
   }
 }

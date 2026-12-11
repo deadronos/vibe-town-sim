@@ -86,6 +86,100 @@ test("build, orbit, inspect and reload without unexpected page errors", async ({
   expect(consoleErrors, "unexpected console errors").toEqual([]);
 });
 
+test("a keyboard-only session moves the cursor, builds, inspects and cancels", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+
+  await page.goto("/?qa&empty");
+  await page.waitForFunction(() => window.regionalQA?.view.measurements().firstRender > 0);
+  await page.evaluate(() => window.regionalQA.view.cameraAt({ x: -660, z: -720 }, "planning"));
+
+  const status = page.getByRole("status");
+  const canvas = page.locator("canvas");
+  const press = async (key, count = 1) => {
+    for (let i = 0; i < count; i++) await page.keyboard.press(key);
+  };
+
+  await test.step("Tab reaches the map and arrows move a visible cursor", async () => {
+    await page.keyboard.press("Tab");
+    await expect(canvas).toBeFocused();
+    await press("ArrowRight", 5);
+    await press("ArrowDown", 7);
+    await expect(status).toContainText("Cursor x -800, z -720");
+    await expect(status).toContainText("tile 1,1");
+    await expect(status).toContainText("empty ground");
+    await expect(canvas).toBeFocused();
+  });
+
+  await test.step("keyboard activation builds a road", async () => {
+    await page.getByRole("button", { name: "Road", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await canvas.focus();
+    await page.keyboard.press("Enter");
+    await press("ArrowRight", 7);
+    await expect(status).toContainText("Cursor x -520");
+    await page.keyboard.press("Enter");
+    await expect(status).toContainText("Road built");
+  });
+
+  await test.step("Escape cancels the tool and Enter inspects the road", async () => {
+    await page.keyboard.press("Escape");
+    await expect(status).toHaveText("Cancelled · inspect tool selected");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText(/Inspecting road \d+/);
+    await expect(page.getByRole("heading", { name: /^Address \d+$/ })).toBeVisible();
+  });
+
+  expect(pageErrors, "unexpected page errors").toEqual([]);
+});
+
+test("a narrow touch viewport keeps the date and every tool reachable", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?qa");
+  await page.waitForFunction(() => window.regionalQA?.view.measurements().firstRender > 0);
+
+  await expect(page.getByText(/Year \d+ · Day \d+/)).toBeVisible();
+
+  const layout = await page.evaluate(() => {
+    const box = (selector) => {
+      const rect = document.querySelector(selector).getBoundingClientRect();
+      return { top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left };
+    };
+    const tools = [...document.querySelectorAll(".dock button")];
+    const offscreen = tools
+      .filter((button) => {
+        const rect = button.getBoundingClientRect();
+        if (rect.left < 0 || rect.right > innerWidth || rect.top < 0 || rect.bottom > innerHeight)
+          return true;
+        const hit = document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        );
+        return !hit || (hit !== button && !button.contains(hit));
+      })
+      .map((button) => button.textContent);
+    const nav = document.querySelector(".dock nav");
+    return {
+      offscreen,
+      horizontalScroll: nav.scrollWidth > nav.clientWidth + 1,
+      documentOverflow: document.documentElement.scrollWidth > innerWidth + 1,
+      hud: box(".hud"),
+      inspector: box(".inspector"),
+      dock: box(".dock"),
+      smallTargets: tools
+        .filter((button) => button.getBoundingClientRect().height < 44)
+        .map((button) => button.textContent),
+    };
+  });
+
+  expect(layout.offscreen).toEqual([]);
+  expect(layout.horizontalScroll).toBe(false);
+  expect(layout.documentOverflow).toBe(false);
+  expect(layout.smallTargets).toEqual([]);
+  expect(layout.hud.bottom).toBeLessThanOrEqual(layout.inspector.top);
+  expect(layout.inspector.bottom).toBeLessThanOrEqual(layout.dock.top);
+});
+
 // Issue #15: colour-only layer changes must not re-upload static scene buffers
 // or rebake the shadow map, while a local road edit must touch only its own
 // geometry and refresh the depth map. Picking must keep working across both.

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCity, execute, snapshot, restore } from "../src/core/sim/city.ts";
+import { economicSummary } from "../src/core/sim/economy.ts";
 import { regionSummary } from "../src/core/sim/region.ts";
 import { landId, distance } from "../src/core/world/terrain.ts";
+import { roadComponents } from "../src/core/network/roads.ts";
 import { services } from "../src/core/sim/development.ts";
+import { createOpening } from "../src/core/sim/openings.ts";
 
 test("regional commands replay exactly across checkpoint boundaries", () => {
   const commands = [
@@ -575,4 +578,47 @@ test("shops without a factory log imports instead of creating stock", () => {
   assert.ok(city.economy.ledger.some((entry) => entry.purpose === "Import order"));
   assertGoodsConserved(city, "import-only supply");
   assert.deepEqual(restore(snapshot(city)), city);
+});
+
+test("demand and service diagnostics expose their numeric drivers", () => {
+  const city = createOpening(7);
+  const summary = economicSummary(city);
+  for (const name of ["housing", "retail", "industry"]) {
+    const drivers = summary.demandDrivers[name];
+    assert.ok(drivers.length >= 4, `${name} lists its drivers`);
+    assert.ok(
+      drivers.some((term) => /\d/.test(term.label)),
+      `${name} labels its drivers with their inputs`,
+    );
+    for (const term of drivers) {
+      assert.ok(term.label.length > 0);
+      assert.ok(Number.isFinite(term.points));
+    }
+    const total = drivers.reduce((sum, term) => sum + term.points, 0);
+    assert.equal(summary.demand[name], Math.max(0, Math.min(100, Math.round(total))));
+  }
+
+  const region = regionSummary(city);
+  const components = roadComponents(city);
+  const connected = city.parcels.filter((parcel) => components.has(parcel.roadId)).length;
+  for (const row of region.utility) {
+    assert.equal(
+      row.plants,
+      city.facilities.filter((facility) => facility.service === row.service).length,
+    );
+    assert.equal(row.lots, connected);
+    assert.ok(row.lots > 0);
+    assert.ok(row.demand > 0);
+  }
+  const garbage = region.service.find((row) => row.service === "garbage");
+  assert.equal(garbage.facilities, 1);
+  assert.equal(garbage.capacity, services.garbage.capacity);
+  for (const district of region.districts) {
+    assert.equal(
+      district.parks,
+      city.facilities.filter(
+        (facility) => facility.service === "park" && landId(facility) === district.tile,
+      ).length,
+    );
+  }
 });

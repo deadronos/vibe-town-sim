@@ -721,6 +721,36 @@ export function economicSummary(city: EconomicCity) {
   const outsideAccess = city.gateway > 0 && housingComponents.has(components.get(city.gateway));
   const affordability = Math.min(100, Math.round((savings / Math.max(1, residents * 35)) * 100));
   const bound = (value: number) => Math.max(0, Math.min(100, Math.round(value)));
+  // Numeric terms behind each meter, so the HUD can explain the score instead of just a direction.
+  const demandDrivers = {
+    housing: [
+      { label: "Base", points: 18 },
+      { label: `Reachable jobs (${reachableJobs} ÷ 8)`, points: reachableJobs / 8 },
+      { label: "Regional road access", points: outsideAccess ? 40 : 0 },
+      { label: `Affordability (${affordability}% ÷ 4)`, points: affordability / 4 },
+      {
+        label: `Vacant housing lots (${potentialHomes.length} × 1.5)`,
+        points: -potentialHomes.length * 1.5,
+      },
+      { label: `Tax rate (${city.tax}% × 1.3)`, points: -city.tax * 1.3 },
+    ],
+    retail: [
+      { label: "Base", points: 8 },
+      { label: `Residents (${residents} ÷ 25)`, points: residents / 25 },
+      { label: `Goods sold (${economy.lastSales} ÷ 2)`, points: economy.lastSales / 2 },
+      { label: `Affordability (${affordability}% ÷ 5)`, points: affordability / 5 },
+      { label: `Tax rate (${city.tax}%)`, points: -city.tax },
+    ],
+    industry: [
+      { label: "Base", points: 12 },
+      { label: `Worker gap (${workers - staff} ÷ 12)`, points: (workers - staff) / 12 },
+      { label: `Goods sold (${economy.lastSales} ÷ 6)`, points: economy.lastSales / 6 },
+      { label: "Regional road access", points: city.gateway ? 20 : 0 },
+      { label: `Tax rate (${city.tax}% ÷ 2)`, points: -city.tax / 2 },
+    ],
+  };
+  const demandTotal = (terms: typeof demandDrivers.housing) =>
+    terms.reduce((sum, term) => sum + term.points, 0);
   return {
     residents,
     jobs,
@@ -752,23 +782,11 @@ export function economicSummary(city: EconomicCity) {
       .sort((a, b) => b.queued - a.queued || a.id - b.id)
       .slice(0, 24),
     demand: {
-      housing: bound(
-        18 +
-          reachableJobs / 8 +
-          (outsideAccess ? 40 : 0) +
-          affordability / 4 -
-          potentialHomes.length * 1.5 -
-          city.tax * 1.3,
-      ),
-      retail: bound(8 + residents / 25 + economy.lastSales / 2 + affordability / 5 - city.tax),
-      industry: bound(
-        12 +
-          (workers - staff) / 12 +
-          economy.lastSales / 6 +
-          (city.gateway ? 20 : 0) -
-          city.tax / 2,
-      ),
+      housing: bound(demandTotal(demandDrivers.housing)),
+      retail: bound(demandTotal(demandDrivers.retail)),
+      industry: bound(demandTotal(demandDrivers.industry)),
     },
+    demandDrivers,
     ledger: economy.ledger.slice(-8).reverse(),
   };
 }
