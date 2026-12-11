@@ -1,6 +1,20 @@
-import { createCity, execute, type Command } from "./city.ts";
+import { createCity, execute, type City, type Command } from "./city.ts";
 import type { RoadClass } from "../network/roads.ts";
 import type { Point } from "../world/terrain.ts";
+
+export type OpeningKind = "populated" | "sandbox" | "settlement";
+
+/**
+ * The settlement start: one owned tile, no roads and no residents. The grant buys
+ * exactly one first serviced block, and everything after that has to be earned.
+ */
+export const SETTLEMENT_GRANT = 60_000;
+
+export function openCity(seed: number, opening: OpeningKind = "populated"): City {
+  if (opening === "sandbox") return createCity(seed);
+  if (opening === "settlement") return createCity(seed, SETTLEMENT_GRANT);
+  return createOpening(seed);
+}
 
 export function createOpening(seed: number) {
   const city = createCity(seed);

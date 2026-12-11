@@ -3,10 +3,12 @@ import type { City, Command, Result } from "../core/sim/city.ts";
 import type { economicSummary, Firm, Household } from "../core/sim/economy.ts";
 import type { Parcel, Facility } from "../core/sim/development.ts";
 import type { Node, Road } from "../core/network/roads.ts";
+import type { OpeningKind } from "../core/sim/openings.ts";
+import type { Progress } from "../core/sim/progress.ts";
 
 export const PROTOCOL = 1;
 export type Request = { id: number; version: 1 } & (
-  | { kind: "initialize"; seed: number; empty?: boolean }
+  | { kind: "initialize"; seed: number; opening?: OpeningKind }
   | { kind: "command"; command: Command }
   | { kind: "undo" }
   | { kind: "speed"; speed: 0 | 1 | 4 | 16 }
@@ -26,6 +28,7 @@ export interface Panel {
   region: ReturnType<typeof regionSummary> | null;
   debt: number;
   refinancing: boolean;
+  progress: Progress | null;
   owned: string[];
   canUndo: boolean;
 }
