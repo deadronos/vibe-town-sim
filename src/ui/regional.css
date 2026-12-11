@@ -50,6 +50,10 @@ canvas {
   display: block;
   touch-action: none;
 }
+canvas:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -4px;
+}
 .hud,
 .inspector,
 .dock nav,

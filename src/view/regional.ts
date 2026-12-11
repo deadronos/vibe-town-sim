@@ -23,6 +23,7 @@ import {
   PerspectiveCamera,
   PlaneGeometry,
   Raycaster,
+  RingGeometry,
   Scene as ThreeScene,
   Vector2,
   WebGLRenderer,
@@ -117,6 +118,22 @@ export async function createViewport(
   tile.rotation.x = -Math.PI / 2;
   tile.visible = false;
   scene.add(tile);
+
+  // Keyboard tile cursor: a flat teal ring that stays visible through terrain and buildings.
+  const keyboard = new Mesh(
+    new RingGeometry(34, 46, 32),
+    new MeshBasicMaterial({
+      color: 0x50b3af,
+      depthTest: false,
+      side: DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+    }),
+  );
+  keyboard.rotation.x = -Math.PI / 2;
+  keyboard.renderOrder = 3;
+  keyboard.visible = false;
+  scene.add(keyboard);
 
   const preview = new Mesh(
     new BufferGeometry(),
@@ -733,6 +750,10 @@ export async function createViewport(
         const [x, z] = value.split(",").map(Number);
         tile.position.set((x + 0.5) * TILE - REGION / 2, 37, (z + 0.5) * TILE - REGION / 2);
       }
+    },
+    cursor(point?: Point) {
+      keyboard.visible = point !== undefined;
+      if (point) keyboard.position.set(point.x, height(seed ?? 0, point) + 9, point.z);
     },
     preview(points: Point[], bridge: boolean, valid = true) {
       preview.material.color.set(valid ? 0xfac87a : 0xf4655e);

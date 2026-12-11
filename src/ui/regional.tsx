@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
-import { landId, mix, type Point } from "../core/world/terrain.ts";
-import { roadLength, streets, type Road, type RoadClass } from "../core/network/roads.ts";
+import { landId, mix, REGION, TILE, type Point } from "../core/world/terrain.ts";
+import {
+  closestPoint,
+  nearestRoad,
+  roadLength,
+  streets,
+  type Road,
+  type RoadClass,
+} from "../core/network/roads.ts";
 import { planRoad, type RoadPlan, type RoadSite } from "../core/sim/road-plan.ts";
 import {
   services,
@@ -117,6 +124,7 @@ function App() {
   const onHover = useRef<(point?: Point, id?: number) => void>(() => {});
   const [speed, setSpeed] = useState<0 | 1 | 4 | 16>(0);
   const [overview, setOverview] = useState(false);
+  const [cursor, setCursor] = useState<Point>();
   const canvas = useRef<HTMLCanvasElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const onMap = useRef<(point: Point, roadId?: number) => void>(() => {});
@@ -359,14 +367,133 @@ function App() {
   const roadSelection = selection && "points" in selection ? selection : undefined;
   const year = 1 + Math.floor(city.tick / 360);
   const day = 1 + (city.tick % 360);
+
+  function cursorStart(): Point {
+    const [x, z] = (city.owned[0] ?? "1,1").split(",").map(Number);
+    return { x: (x + 0.5) * TILE - REGION / 2, z: (z + 0.5) * TILE - REGION / 2 };
+  }
+
+  function pickAt(point: Point, includeLots = true) {
+    if (!lastScene) return { point };
+    let lot: Parcel | Facility | Stop | undefined;
+    let lotGap = 25;
+    if (includeLots)
+      for (const candidate of [...lastScene.parcels, ...lastScene.facilities, ...lastScene.stops]) {
+        const gap = Math.hypot(candidate.x - point.x, candidate.z - point.z);
+        if (gap < lotGap) {
+          lot = candidate;
+          lotGap = gap;
+        }
+      }
+    if (lot) return { point: { x: lot.x, z: lot.z }, roadId: lot.id, lot };
+    const road = nearestRoad(point, lastScene.roads);
+    if (!road) return { point };
+    let snap = point;
+    let gap = Infinity;
+    for (let i = 1; i < road.points.length; i++) {
+      const near = closestPoint(point, road.points[i - 1], road.points[i]).point;
+      const gapToRoad = Math.hypot(near.x - point.x, near.z - point.z);
+      if (gapToRoad < gap) {
+        gap = gapToRoad;
+        snap = near;
+      }
+    }
+    return gap <= 22 ? { point: snap, roadId: road.id } : { point };
+  }
+
+  function describe(picked: ReturnType<typeof pickAt>): string {
+    const lot = picked.lot;
+    if (lot)
+      return "zone" in lot
+        ? `${lot.zone} lot ${lot.id}`
+        : "service" in lot
+          ? `${lot.service} facility ${lot.id}`
+          : `transit stop ${lot.id}`;
+    return picked.roadId === undefined ? "empty ground" : `road ${picked.roadId}`;
+  }
+
+  function moveCursor(dx: number, dz: number, coarse: boolean) {
+    const base = cursor ?? cursorStart();
+    const step = coarse ? 200 : 40;
+    const limit = REGION / 2 - 10;
+    const next = {
+      x: Math.max(-limit, Math.min(limit, base.x + dx * step)),
+      z: Math.max(-limit, Math.min(limit, base.z + dz * step)),
+    };
+    setCursor(next);
+    viewport?.cursor(next);
+    canvas.current?.focus();
+    const picked = pickAt(next);
+    setNotice(
+      `Cursor x ${Math.round(next.x)}, z ${Math.round(next.z)} · tile ${landId(next)} · ${describe(picked)}`,
+    );
+    if (anchor.length && (tool === "straight" || tool === "curve"))
+      onHover.current(picked.point, picked.roadId);
+  }
+
+  function act() {
+    const point = cursor ?? cursorStart();
+    if (!cursor) {
+      setCursor(point);
+      viewport?.cursor(point);
+    }
+    const picked = pickAt(point);
+    if ((tool === "zone" || tool === "demolish") && picked.roadId === undefined) {
+      setNotice(`No road under the cursor · tile ${landId(point)} · ${describe(picked)}`);
+      return;
+    }
+    if (tool === "inspect") {
+      if (picked.roadId === undefined && picked.lot === undefined) {
+        setSelection(undefined);
+        setDetail(undefined);
+        setNotice(`Tile ${landId(point)} · empty ground · nothing to inspect`);
+        return;
+      }
+      setNotice(`Inspecting ${describe(picked)}`);
+    }
+    onMap.current(picked.point, picked.roadId);
+  }
+
+  function cancel() {
+    const active = anchor.length > 0 || tool !== "inspect" || selection !== undefined;
+    choose("inspect");
+    setNotice(active ? "Cancelled · inspect tool selected" : "Nothing to cancel");
+  }
+
   return (
     <div
       className="city-shell"
       onKeyDown={(event) => {
-        if (event.key === "Escape") choose("inspect");
+        const target = event.target as HTMLElement;
+        if (target.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
+          return;
+        const moves: Record<string, [number, number]> = {
+          ArrowLeft: [-1, 0],
+          ArrowRight: [1, 0],
+          ArrowUp: [0, -1],
+          ArrowDown: [0, 1],
+        };
+        const move = moves[event.key];
+        if (move) {
+          event.preventDefault();
+          moveCursor(move[0], move[1], event.shiftKey);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          cancel();
+        } else if (
+          (event.key === "Enter" || event.key === " ") &&
+          !["BUTTON", "A", "SUMMARY"].includes(target.tagName)
+        ) {
+          event.preventDefault();
+          act();
+        }
       }}
     >
-      <canvas ref={canvas} aria-label="Regional city map" tabIndex={0} />
+      <canvas
+        ref={canvas}
+        aria-label="Regional city map. Use arrow keys to move the tile cursor, Enter to inspect or build, Escape to cancel."
+        tabIndex={0}
+      />
       <header className="hud">
         <a className="wordmark" href="./">
           VIBE <strong>TOWN</strong>
