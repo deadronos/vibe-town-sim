@@ -575,23 +575,28 @@ export function economicDay(city: RegionalCity, router: Router, supplied: Set<nu
     const shopping = new Set(
       economy.trips.filter((trip) => trip.kind === "shopping").map((trip) => trip.from),
     );
+    // Reserve shelf space for shoppers already on their way so a trip never
+    // arrives at an emptied shop; without this most trips bought nothing.
+    const reserved = new Map<number, number>();
+    for (const trip of economy.trips) {
+      if (trip.kind === "shopping")
+        reserved.set(trip.to, (reserved.get(trip.to) ?? 0) + trip.quantity);
+    }
     for (const home of homes) {
-      if (shopping.has(home.id) || home.money < 6) continue;
+      if (shopping.has(home.id)) continue;
+      const basket = Math.min(
+        Math.max(1, Math.floor(home.residents / 6)),
+        Math.floor(home.money / 6),
+      );
+      if (basket < 1) continue;
       const origin = lots.get(home.id)!;
       for (const shop of shops) {
-        if (!shop.inventory || !shop.staff) continue;
+        if (!shop.staff || shop.inventory - (reserved.get(shop.id) ?? 0) < basket) continue;
         const target = lots.get(shop.id)!;
         const edges = router.route(origin.roadId, target.roadId);
         if (!edges) continue;
-        start(
-          city,
-          "shopping",
-          origin,
-          target,
-          edges,
-          Math.max(1, Math.floor(home.residents / 6)),
-          router,
-        );
+        reserved.set(shop.id, (reserved.get(shop.id) ?? 0) + basket);
+        start(city, "shopping", origin, target, edges, basket, router);
         break;
       }
     }
