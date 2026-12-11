@@ -394,3 +394,185 @@ test("utility shortages are reported per district and per utility, then recover"
   act({ kind: "step", count: 30 });
   assert.ok(city.economy.expenses - before >= Math.floor((services.park.upkeep * 30 * 100) / 100));
 });
+
+function productiveCity() {
+  const city = createCity(7);
+  const act = (command) => {
+    const reply = execute(city, command);
+    assert.ok(reply.ok, JSON.stringify(command) + " -> " + reply.reason);
+  };
+  const line = (a, b) => {
+    act({
+      kind: "road",
+      points: [
+        { x: a, z: -570 },
+        { x: b, z: -570 },
+      ],
+      road: "street",
+    });
+    return city.roads.at(-1).id;
+  };
+  const west = line(-950, -750);
+  const link = line(-750, -550);
+  const east = line(-550, -350);
+  act({ kind: "zone", roadId: west, zone: "industry", side: "left" });
+  act({ kind: "zone", roadId: west, zone: "homes", side: "right" });
+  act({ kind: "zone", roadId: east, zone: "shops", side: "left" });
+  act({ kind: "zone", roadId: east, zone: "apartments", side: "right" });
+  for (const [x, z, service] of [
+    [-830, -460, "power"],
+    [-800, -460, "water"],
+    [-890, -460, "sewage"],
+    [-450, -460, "power"],
+    [-420, -460, "water"],
+    [-480, -460, "sewage"],
+  ])
+    act({ kind: "facility", at: { x, z }, service });
+  return { city, act, link };
+}
+
+function stock(city, zone) {
+  return Object.values(city.economy.firms)
+    .filter((firm) => city.parcels.find((lot) => lot.id === firm.id)?.zone === zone)
+    .reduce((sum, firm) => sum + firm.inventory, 0);
+}
+
+function assertGoodsConserved(city, label) {
+  const cargo = city.economy.trips
+    .filter((trip) => trip.kind === "shipment" || trip.kind === "export")
+    .reduce((sum, trip) => sum + trip.quantity, 0);
+  const inventory = Object.values(city.economy.firms).reduce(
+    (sum, firm) => sum + firm.inventory,
+    0,
+  );
+  assert.equal(
+    city.economy.produced + city.economy.imported,
+    city.economy.consumed + city.economy.exported + city.economy.scrapped + cargo + inventory,
+    label,
+  );
+  assert.equal(
+    Object.values(city.economy.balances).reduce((sum, amount) => sum + amount, 0),
+    0,
+    label,
+  );
+  assert.equal(city.cash, 280_000 + city.economy.receipts - city.economy.expenses, label);
+}
+
+test("producer to shop to household flow posts conserved wages, retail sales and taxes", () => {
+  const { city, act } = productiveCity();
+  act({ kind: "step", count: 150 });
+
+  assert.ok(city.economy.produced > 0, "factories produced goods");
+  assert.ok(city.economy.deliveries > 0, "freight delivered goods to shops");
+  assert.ok(city.economy.consumed > 0, "households bought goods");
+  assert.ok(city.economy.payroll > 0, "employers paid wages");
+
+  const postings = (purpose) => city.economy.ledger.filter((entry) => entry.purpose === purpose);
+  const wages = postings("Wages");
+  const retail = postings("Goods retail");
+  const householdTaxes = postings("Household taxes");
+  const businessTaxes = postings("Business taxes");
+  assert.ok(wages.length > 0, "wage entries are booked");
+  assert.ok(retail.length > 0, "household spending entries are booked");
+  assert.ok(householdTaxes.length > 0, "household tax entries are booked");
+  assert.ok(businessTaxes.length > 0, "business tax entries are booked");
+  // Wages are $4 per staffed worker and retail is $6 per unit, so entries stay exact.
+  assert.ok(wages.every((entry) => entry.amount > 0 && entry.amount % 4 === 0));
+  assert.ok(retail.every((entry) => entry.amount > 0 && entry.amount % 6 === 0));
+  assert.ok(householdTaxes.every((entry) => entry.to === "city" && entry.amount > 0));
+  assert.ok(businessTaxes.every((entry) => entry.to === "city" && entry.amount > 0));
+
+  // Every household has a cash account and firms cannot pay wages they do not hold.
+  assert.ok(Object.values(city.economy.households).every((home) => home.money >= 0));
+  assert.ok(
+    Object.values(city.economy.firms).every((firm) => firm.money >= 0 && firm.staff <= firm.jobs),
+  );
+  assertGoodsConserved(city, "after production and sales");
+  assert.deepEqual(restore(snapshot(city)), city);
+});
+
+test("cutting the freight link drains shop shelves and a restored road refills them", () => {
+  const { city, act, link } = productiveCity();
+  act({ kind: "step", count: 180 });
+  const supplied = city.economy.deliveries;
+  const shelves = stock(city, "shops");
+  const sales = city.economy.consumed;
+  assert.ok(supplied > 0 && shelves > 0 && sales > 0);
+  assertGoodsConserved(city, "before the cut");
+
+  act({ kind: "demolish", id: link });
+  act({ kind: "step", count: 120 });
+  assert.equal(city.economy.deliveries, supplied, "no freight crosses the severed link");
+  assert.ok(stock(city, "shops") < shelves, "shops sell down the stock they already hold");
+  assert.ok(stock(city, "industry") > 0, "unsold output waits at the factory");
+  assert.ok(city.economy.consumed >= sales);
+  assertGoodsConserved(city, "while the link is cut");
+
+  const drained = stock(city, "shops");
+  const interrupted = city.economy.consumed;
+  for (const points of [
+    [
+      { x: -750, z: -570 },
+      { x: -690, z: -680 },
+    ],
+    [
+      { x: -690, z: -680 },
+      { x: -560, z: -675 },
+    ],
+    [
+      { x: -560, z: -675 },
+      { x: -550, z: -570 },
+    ],
+  ])
+    act({ kind: "road", points, road: "street" });
+  act({ kind: "step", count: 120 });
+  assert.ok(city.economy.deliveries > supplied, "freight resumes after reconnection");
+  assert.ok(stock(city, "shops") > drained, "shop shelves refill");
+  assert.ok(city.economy.consumed > interrupted, "household spending recovers");
+  assertGoodsConserved(city, "after reconnection");
+  assert.deepEqual(restore(snapshot(city)), city);
+});
+
+test("shops without a factory log imports instead of creating stock", () => {
+  const city = createCity(7);
+  const act = (command) => {
+    const reply = execute(city, command);
+    assert.ok(reply.ok, JSON.stringify(command) + " -> " + reply.reason);
+  };
+  act({
+    kind: "road",
+    points: [
+      { x: -1795, z: -600 },
+      { x: -1400, z: -600 },
+    ],
+    road: "highway",
+  });
+  act({ kind: "gateway", roadId: city.roads.at(-1).id });
+  act({
+    kind: "road",
+    points: [
+      { x: -1400, z: -600 },
+      { x: -900, z: -600 },
+    ],
+    road: "avenue",
+  });
+  const avenue = city.roads.at(-1).id;
+  act({ kind: "zone", roadId: avenue, zone: "shops", side: "left" });
+  act({ kind: "zone", roadId: avenue, zone: "homes", side: "right" });
+  for (const [x, z, service] of [
+    [-1300, -500, "power"],
+    [-1270, -500, "water"],
+    [-1240, -500, "sewage"],
+  ])
+    act({ kind: "facility", at: { x, z }, service });
+  act({ kind: "step", count: 360 });
+
+  assert.equal(city.economy.produced, 0, "no local factory exists");
+  assert.ok(city.economy.imported > 0, "imports supply the shops");
+  assert.ok(city.economy.consumed > 0, "imported goods reach households");
+  assert.ok(city.economy.imported >= city.economy.consumed);
+  assert.ok(city.economy.ledger.some((entry) => entry.purpose === "Goods imports"));
+  assert.ok(city.economy.ledger.some((entry) => entry.purpose === "Import order"));
+  assertGoodsConserved(city, "import-only supply");
+  assert.deepEqual(restore(snapshot(city)), city);
+});
