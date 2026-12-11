@@ -32,6 +32,8 @@ node tests/browser/regional.mjs chrome firefox webkit
 node bench/region/render.mjs
 node bench/region/sim.mjs
 node bench/region/invalidation.mjs
+REGIONAL_GPU=1 node bench/region/budget.mjs
+node bench/region/budget.mjs
 REGIONAL_TICKS=19200 node bench/region/sim.mjs
 
 # Run the browser soak against a separate Vite preview process
@@ -72,7 +74,39 @@ Geometry writes are instrumented vertex/index buffer update bytes at the browser
 
 Overlay colour changes now repaint instance colours only: no static buffer is re-uploaded and no shadow map is rebuilt after the first marker build. A road stroke rebuilds its own ribbons plus 3 of 3,200 foliage slots; the tick rebuilds two lots and no foliage. Picking, camera inspect and shadows are unchanged: `view.stats()` reports the shadow map enabled and allocated, one bake after a road edit, and none for layer toggles. The browser regression asserts these bounds, plus a pick after colour toggles.
 
-p95 input-to-present latency (12 overlay toggles; 3-run medians) was 39.9 ms → 38.8 ms for toggles, 29.5 ms → 41.8 ms for the road stroke and 542.9 ms → 646.5 ms for the tick. These are frame-bound on SwiftShader and dominated by the worker’s 30-day simulation (`acknowledgedMs` 105–191 ms before, 121–161 ms after), so they do not show the upload reduction; the byte counts and `shadowBakes` do. In the tick measurement the remaining 35,000 API bytes are the 250-vehicle instance buffer (~16 KB per frame), which predates this issue and belongs to the idle-upload work in #16. WebGPU was not measured; its shadows stay disabled because the shadow map is only wired for WebGLRenderer.
+p95 input-to-present latency (12 overlay toggles; 3-run medians) was 39.9 ms → 38.8 ms for toggles, 29.5 ms → 41.8 ms for the road stroke and 542.9 ms → 646.5 ms for the tick. These are frame-bound on SwiftShader and dominated by the worker’s 30-day simulation (`acknowledgedMs` 105–191 ms before, 121–161 ms after), so they do not show the upload reduction; the byte counts and `shadowBakes` do. In the tick measurement the remaining 35,000 API bytes were the 250-vehicle instance buffer (~16 KB per frame) that every publish re-sent; see the idle-upload fix below. WebGPU was not measured; its shadows stay disabled because the shadow map is only wired for WebGLRenderer.
+
+## Idle uploads and frame budgets (issue #16)
+
+`publish()` used to send the 250-vehicle pose array on every message, so a HUD-only command such as a tax change restarted the 230 ms interpolation and re-uploaded 16,000 B of instance matrices plus 3,000 B of colours. `publishVehicles()` now compares the fresh poses with the last published array and skips the message when they match; movement, edits and restores still publish. The overlay meshes (cursor, selection, preview) never rebuilt on idle frames, and highlights are part of that overlay accounting.
+
+Measured on this VM's headless Chromium 159 with WebGL2 on SwiftShader at 1280 × 720, DPR 1, three alternating runs, medians. Buffer bytes count `bufferData`/`bufferSubData` payloads; the generated figure is the renderer's own upload counter. Upload bytes are deterministic; the frame intervals vary by about 1.5× between runs on this software rasteriser.
+
+| Workload (paused city)  | Before geometry bytes | After geometry bytes | Before generated | After generated |
+| ----------------------- | --------------------: | -------------------: | ---------------: | --------------: |
+| Idle, 3 s               |                     0 |                    0 |                0 |               0 |
+| HUD tax command         |          35,000 / run |                    0 |     12,672 / run |               0 |
+| HUD tax command, repeat |          19,000 / run |                    0 |      6,336 / run |               0 |
+| Speed 4, 3 s            |               133,000 |              206,000 |           44,416 |          67,200 |
+
+The speed-4 rows sample different numbers of ticks, so both stay non-zero: changed poses must still upload. `tests/browser/regional.spec.mjs` asserts zero geometry writes across eight idle frames and two HUD-only commands, unchanged static, overlay and shadow counters, and a required upload once speed reaches 4.
+
+`bench/region/budget.mjs` drives a production preview over `?qa&seed=7` and the dense fixture and prints one JSON row per map and workload. Static rows park the camera with `cameraAt` over the city centre; the orbit row uses the built-in low route and samples after one warm-up revolution (19 s), so its window excludes first-visit chunk geometry. Building rows draw seven street strokes south of both cities and await each paint. `REGIONAL_GPU=1` launches installed Chrome with ANGLE Metal instead.
+
+No accelerated GPU is reachable from this VM. The table below is software rasterisation and is **not** a frame budget for real hardware; the owner must rerun `REGIONAL_GPU=1 node bench/region/budget.mjs` on the M4 before quoting an accelerated p50/p95.
+
+| Map     | Workload | Frames |    p50 |    p95 | Geometry bytes | Generated bytes | Draw calls | Geometries |
+| ------- | -------- | -----: | -----: | -----: | -------------: | --------------: | ---------: | ---------: |
+| starter | paused   |     19 | 200 ms | 367 ms |              0 |               0 |        315 |        109 |
+| starter | orbiting |     26 | 167 ms | 217 ms |              0 |               0 |        368 |        333 |
+| starter | 4x       |     14 | 317 ms | 400 ms |        263,000 |          91,712 |        315 |        333 |
+| starter | building |     14 | 133 ms | 267 ms |         84,536 |          59,264 |        333 |        351 |
+| dense   | paused   |      9 | 350 ms | 950 ms |              0 |               0 |      1,600 |        136 |
+| dense   | orbiting |     21 | 183 ms | 383 ms |              0 |               0 |      6,108 |        377 |
+| dense   | 4x       |      8 | 467 ms | 767 ms |        152,000 |         128,000 |      1,601 |        377 |
+| dense   | building |     21 | 233 ms | 750 ms |          6,848 |          36,288 |      1,603 |        379 |
+
+Build `6c79793`, Chromium 159.0.8154.6, renderer `ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)`. The dense fixture is 1,204 developed lots, 27 roads and 126 facilities; the starter opening is 82 lots, 7 roads and 7 facilities. Draw calls and geometry counts describe the last sampled frame and the allocated geometry set, not a per-frame average. Building latency medians to acknowledgement and to the following paint were 23 ms and 379 ms on starter, 44 ms and 1,480 ms on dense.
 
 ## Preview limits
 
