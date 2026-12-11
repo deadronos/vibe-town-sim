@@ -85,3 +85,90 @@ test("build, orbit, inspect and reload without unexpected page errors", async ({
   expect(pageErrors, "unexpected page errors").toEqual([]);
   expect(consoleErrors, "unexpected console errors").toEqual([]);
 });
+
+// Issue #15: colour-only layer changes must not re-upload static scene buffers
+// or rebake the shadow map, while a local road edit must touch only its own
+// geometry and refresh the depth map. Picking must keep working across both.
+test("colour-only layers skip depth rebakes and local edits stay local", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const stats = () => page.evaluate(() => window.regionalQA.view.stats());
+  const settle = async () => {
+    for (let frame = 0; frame < 2; frame++)
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => resolve())));
+  };
+  const worldClick = async (x, z) => {
+    const screen = await page.evaluate(({ x, z }) => window.regionalQA.view.project({ x, z }), {
+      x,
+      z,
+    });
+    await page.mouse.click(screen.x, screen.y);
+  };
+
+  await page.goto("/?qa&seed=7");
+  await page.waitForFunction(() => window.regionalQA?.view.measurements().firstRender > 0);
+
+  const initial = await stats();
+  expect(initial.shadows.enabled, "WebGL shadows are enabled").toBe(true);
+  expect(initial.shadows.allocated, "the shadow map was allocated").toBe(true);
+  expect(initial.shadowBakes, "the static scene was baked once").toBeGreaterThan(0);
+
+  await page.evaluate(() => window.regionalQA.view.layer("utilities"));
+  await settle();
+  const painted = await stats();
+  expect(
+    painted.staticUploads - initial.staticUploads,
+    "marker matrices upload once",
+  ).toBeGreaterThan(0);
+  expect(painted.shadowBakes, "colour overlays never bake shadows").toBe(initial.shadowBakes);
+
+  for (let toggle = 0; toggle < 4; toggle++) {
+    await page.evaluate(
+      (layer) => window.regionalQA.view.layer(layer),
+      toggle % 2 ? "none" : "utilities",
+    );
+    await settle();
+  }
+  const toggled = await stats();
+  expect(toggled.staticUploads, "repeat toggles upload no static bytes").toBe(
+    painted.staticUploads,
+  );
+  expect(toggled.shadowBakes, "repeat toggles rebake no shadows").toBe(initial.shadowBakes);
+
+  const parcels = (await page.evaluate(() => window.regionalQA.send({ kind: "checkpoint" })))
+    .checkpoint.parcels;
+  await page.getByRole("button", { name: "Inspect", exact: true }).click();
+  await worldClick(parcels[0].x, parcels[0].z);
+  await expect(
+    page.getByRole("heading", { name: `Address ${parcels[0].id}`, exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Road", exact: true }).click();
+
+  const beforeRoad = await stats();
+  const reply = await page.evaluate(() =>
+    window.regionalQA.send({
+      kind: "command",
+      command: {
+        kind: "road",
+        road: "street",
+        points: [
+          { x: -360, z: -1100 },
+          { x: -180, z: -1100 },
+        ],
+      },
+    }),
+  );
+  expect(reply.result.ok, reply.result.reason).toBe(true);
+  await page.waitForFunction(
+    (revision) => window.regionalQA.view.measurements().renderedRevision === revision,
+    reply.result.revision,
+  );
+  const road = await stats();
+  const bytes = road.staticUploads - beforeRoad.staticUploads;
+  const foliage = road.rebuilt.foliage - beforeRoad.rebuilt.foliage;
+  expect(foliage, "only foliage near the road is rebuilt").toBeGreaterThanOrEqual(0);
+  expect(foliage, "far fewer than all 3,200 slots").toBeLessThan(20);
+  expect(bytes, "only the new ribbons upload").toBeLessThan(10_000);
+  expect(road.shadowBakes, "the depth map refreshes once").toBe(beforeRoad.shadowBakes + 1);
+  expect(pageErrors, "unexpected page errors").toEqual([]);
+});
