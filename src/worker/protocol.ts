@@ -2,7 +2,7 @@ import type { regionSummary, Stop, Line } from "../core/sim/region.ts";
 import type { City, Command, Result } from "../core/sim/city.ts";
 import type { economicSummary, Firm, Household } from "../core/sim/economy.ts";
 import type { Parcel, Facility } from "../core/sim/development.ts";
-import type { Road } from "../core/network/roads.ts";
+import type { Node, Road } from "../core/network/roads.ts";
 
 export const PROTOCOL = 1;
 export type Request = { id: number; version: 1 } & (
@@ -27,11 +27,13 @@ export interface Panel {
   debt: number;
   refinancing: boolean;
   owned: string[];
+  canUndo: boolean;
 }
 export interface Scene {
   seed: number;
   revision: number;
   roads: Road[];
+  nodes: Node[];
   parcels: Parcel[];
   facilities: Facility[];
   stops: Stop[];

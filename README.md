@@ -24,7 +24,7 @@ The game uses Three.js for the viewport, React for the interface and a TypeScrip
 
 Juniper Reach opens with an industrial town. **Start a new city** offers Cedar Crossing, a commuter-focused map, and empty sandboxes on either seed. **City objectives** lists the next construction and expansion steps. Use **Land** to select a neighboring tile and preview acquisition and upkeep.
 
-- **Road** uses a start and end point. **Curve** adds a control point. The road inspector offers upgrades, and the bridge option supports water crossings.
+- **Road** uses a start and end point. **Curve** adds a control point. While you aim, the inspector previews the contiguous road that can be built and its cost before you commit. If the stroke crosses an occupied lot, unowned land or the city budget, only the longest valid prefix is built and the inspector lists every rejected tile with its reason. Player edits stay undoable until simulation time advances.
 - **Zone** paints one or both sides of a road. The brush applies zoning near the pointer. New development needs power, potable water and sewage service. **Layers** shows these networks, traffic queues, transit, noise, pollution and land value.
 - **Transit** puts stops on streets or avenues. Select at least two stops in route order before opening a bus or tram line.
 - Regional **Save** writes an isolated IndexedDB checkpoint. The regional game opens the saved checkpoint on a normal reload. **Export** downloads a JSON checkpoint and **Import** validates it before replacing the active session. The regional format requires a new city or an imported regional checkpoint.

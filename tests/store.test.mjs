@@ -66,7 +66,7 @@ test("a monthly tick advances time and clears the undo history", () => {
   assert.equal(store.canUndo(), false);
   const undo = store.undo();
   assert.equal(undo.ok, false);
-  assert.equal(undo.reason, "Nothing to undo");
+  assert.equal(undo.reason, "Undo window closed when the simulation advanced");
 });
 
 test("a version-1 save is rejected without disturbing the active city", () => {
