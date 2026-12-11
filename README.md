@@ -15,6 +15,7 @@ Open [Vibe Town](http://127.0.0.1:4173/). Set `PORT` to choose another port.
 
 - `pnpm build` produces a static site in `dist/`.
 - `pnpm test` runs the simulation tests.
+- `pnpm test:browser` builds the site, serves it locally, and headlessly drives it through the build, orbit, inspect and reload regressions (run `pnpm exec playwright install chromium` once first).
 - `pnpm check` checks TypeScript, lint and formatting.
 
 The game uses Three.js for the viewport, React for the interface and a TypeScript Web Worker for the simulation.
