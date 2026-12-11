@@ -475,6 +475,23 @@ function App() {
               <dt>Booked spending</dt>
               <dd>${stats.expenses.toLocaleString()}</dd>
             </dl>
+            <div className="drivers">
+              {(["housing", "retail", "industry"] as const).map((name) => (
+                <details key={name}>
+                  <summary>
+                    {name} demand {stats.demand[name]}%
+                  </summary>
+                  <ul>
+                    {stats.demandDrivers[name].map((term) => (
+                      <li key={term.label}>
+                        {term.label}: {term.points >= 0 ? "+" : "−"}
+                        {Math.abs(term.points).toFixed(1)}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ))}
+            </div>
             <label>
               Tax rate{" "}
               <input

@@ -239,6 +239,11 @@ dd {
   font-size: 0.75rem;
   color: var(--muted);
 }
+.drivers {
+  padding-inline-start: 1.15rem;
+  font-size: 0.78rem;
+  margin: 0.35rem 0 0.65rem;
+}
 .stop-list {
   display: flex;
   flex-wrap: wrap;
