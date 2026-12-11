@@ -9,7 +9,7 @@ import {
   type regionSummary,
 } from "../core/sim/region.ts";
 import type { Command } from "../core/sim/city.ts";
-import { utilities } from "../core/sim/development.ts";
+import { PARK_CATCHMENT, utilities } from "../core/sim/development.ts";
 import type { Layer } from "../view/regional.ts";
 
 type Run = (command: Command, message: string) => Promise<boolean>;
@@ -87,6 +87,10 @@ function DistrictForm({ policy, run }: { policy: Summary["districts"][number]; r
         <dd>{policy.jobs}</dd>
         <dt>Residents served by a park</dt>
         <dd>{policy.served}</dd>
+        <dt>Parks in this district</dt>
+        <dd>
+          {policy.parks} · each serves homes within {PARK_CATCHMENT} m
+        </dd>
       </dl>
       <label>
         Name
@@ -157,7 +161,9 @@ export function LayersPanel({
         <>
           <p>
             Teal lots have power, water and sewage service. Red lots lack capacity or a road
-            connection.
+            connection. Capacity counts every plant, scaled by its district's service funding.
+            Demand is per connected lot: power residents + 2 × jobs, water residents + jobs, sewage
+            residents, with a 6-unit minimum.
           </p>
           <table>
             <thead>
@@ -179,6 +185,15 @@ export function LayersPanel({
               ))}
             </tbody>
           </table>
+          <ul className="drivers">
+            {data.utility.map((row) => (
+              <li key={row.service}>
+                {row.service}: {row.capacity} capacity from {row.plants}{" "}
+                {row.plants === 1 ? "plant" : "plants"}; {row.lots} connected lots need {row.demand}
+                {row.shortage > 0 ? `; ${row.shortage} short` : ""}
+              </li>
+            ))}
+          </ul>
           {data.districts.some((district) =>
             utilities.some((service) => district.shortage[service] > 0),
           ) ? (
@@ -258,7 +273,28 @@ export function LayersPanel({
         </>
       ) : layer === "none" ? (
         <>
-          <p>Completed service visits, measured in residents served.</p>
+          <p>
+            Completed service visits, measured in residents served. Each facility visit serves up to
+            its capacity, scaled by district service funding.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Service</th>
+                <th>Facilities</th>
+                <th>Capacity per visit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.service.map((row) => (
+                <tr key={row.service}>
+                  <td>{row.service}</td>
+                  <td>{row.facilities}</td>
+                  <td>{row.capacity}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
           <dl>
             {Object.entries(data.response).map(([service, total]) => (
               <div key={service}>

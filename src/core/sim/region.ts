@@ -140,14 +140,28 @@ export function regionSummary(city: RegionalCity) {
   }
   const utility = utilities.map((service) => ({
     service,
+    plants: city.facilities.filter((facility) => facility.service === service).length,
     capacity: [...capacities.values()].reduce((sum, capacity) => sum + capacity[service], 0),
     demand: [...demands.values()].reduce((sum, value) => sum + value[service], 0),
+    lots: city.parcels.filter((lot) => components.has(lot.roadId)).length,
     shortage: [...demands.entries()].reduce(
       (sum, [id, value]) =>
         sum + Math.max(0, value[service] - (capacities.get(id)?.[service] ?? 0)),
       0,
     ),
   }));
+  const service = publicServices.map((kind) => {
+    let facilities = 0;
+    let capacity = 0;
+    for (const facility of city.facilities) {
+      if (facility.service !== kind) continue;
+      facilities++;
+      capacity += Math.floor(
+        (services[kind].capacity * (city.region.districts[landId(facility)]?.budget ?? 100)) / 100,
+      );
+    }
+    return { service: kind, facilities, capacity };
+  });
   const shortages = utilityShortages(city, components);
   const districts = city.land.map((tile) => {
     const lots = city.parcels.filter((lot) => lot.built && landId(lot) === tile);
@@ -176,10 +190,14 @@ export function regionSummary(city: RegionalCity) {
       jobs: lots.reduce((sum, lot) => sum + zones[lot.zone].jobs, 0),
       shortage,
       served,
+      parks: city.facilities.filter(
+        (facility) => facility.service === "park" && landId(facility) === tile,
+      ).length,
     };
   });
   return {
     utility,
+    service,
     districts,
     stops: city.region.stops,
     lines: city.region.lines,
