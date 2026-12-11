@@ -12,6 +12,7 @@ import { PROTOCOL, type Reply, type Request } from "./protocol.ts";
 
 const store = createStore(7);
 let publishedBuildings = -1;
+let publishedPoses: Float32Array | undefined;
 let speed: 0 | 1 | 4 | 16 = 0;
 
 function post(
@@ -128,7 +129,19 @@ function publishVehicles(): void {
       offset -= length;
     }
   }
-  self.postMessage({ version: PROTOCOL, kind: "vehicles", poses }, { transfer: [poses.buffer] });
+  // Vehicle poses are only rebuilt from city state, so an unchanged payload
+  // would restart interpolation and re-upload the instance buffer on the main
+  // thread for nothing. Publishing is the shared entry point for ticks, edits
+  // and speed changes, so the check belongs here.
+  if (
+    publishedPoses?.length === poses.length &&
+    publishedPoses.every((value, index) => value === poses[index])
+  )
+    return;
+  // Keep the array instead of transferring it: the next comparison needs it,
+  // and structured clone copies it once on the way out.
+  publishedPoses = poses;
+  self.postMessage({ version: PROTOCOL, kind: "vehicles", poses });
 }
 
 self.onmessage = ({ data }: MessageEvent<Request>) => {

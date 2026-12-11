@@ -266,3 +266,88 @@ test("colour-only layers skip depth rebakes and local edits stay local", async (
   expect(road.shadowBakes, "the depth map refreshes once").toBe(beforeRoad.shadowBakes + 1);
   expect(pageErrors, "unexpected page errors").toEqual([]);
 });
+
+// Issue #16: a paused, untouched city must not upload geometry every frame,
+// and publishing unchanged vehicle poses (any HUD-only command republishes
+// them) must not restart interpolation and re-upload the instance buffer.
+// Vehicles must still upload once their poses actually change.
+test("a paused city uploads no recurring vehicle geometry", async ({ page }) => {
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  await page.addInitScript(() => {
+    window.geometryWrites = 0;
+    const target = (value) => value === 0x8892 || value === 0x8893;
+    const gl = WebGL2RenderingContext.prototype;
+    for (const [method, argument] of [
+      ["bufferData", 1],
+      ["bufferSubData", 2],
+    ]) {
+      const original = gl[method];
+      gl[method] = function (...args) {
+        const source = args[argument];
+        if (target(args[0]) && source?.byteLength) {
+          const element = source.BYTES_PER_ELEMENT ?? 1;
+          const count = args[4];
+          window.geometryWrites += count ? count * element : source.byteLength;
+        }
+        return Reflect.apply(original, this, args);
+      };
+    }
+  });
+
+  const state = () =>
+    page.evaluate(() => ({
+      ...window.regionalQA.view.measurements(),
+      writes: window.geometryWrites,
+    }));
+  const waitFrames = async (count) => {
+    const before = await page.evaluate(() => window.regionalQA.view.measurements().frame);
+    await page.waitForFunction(
+      ({ frame, count }) => window.regionalQA.view.measurements().frame >= frame + count,
+      { frame: before, count },
+    );
+  };
+
+  await page.goto("/?qa&seed=7");
+  await page.waitForFunction(() => window.regionalQA?.view.measurements().firstRender > 0);
+  await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 0 }));
+  await page.waitForTimeout(1_000);
+  await waitFrames(4);
+
+  await page.evaluate(() => (window.geometryWrites = 0));
+  const idle = await state();
+  await waitFrames(8);
+  const idleAfter = await state();
+  expect(idleAfter.frame, "frames keep rendering while paused").toBeGreaterThanOrEqual(
+    idle.frame + 8,
+  );
+  expect(idleAfter.writes, "paused frames upload no geometry").toBe(0);
+  expect(idleAfter.staticUploads, "no static bytes while idle").toBe(idle.staticUploads);
+  expect(idleAfter.overlayUploads, "no overlay bytes while idle").toBe(idle.overlayUploads);
+  expect(idleAfter.shadowBakes, "the depth map stays baked").toBe(idle.shadowBakes);
+
+  // Two HUD-only commands republish the same vehicle poses.
+  await page.evaluate(() => (window.geometryWrites = 0));
+  const hud = await state();
+  await page.evaluate(() =>
+    window.regionalQA.send({ kind: "command", command: { kind: "tax", rate: 10 } }),
+  );
+  await page.evaluate(() =>
+    window.regionalQA.send({ kind: "command", command: { kind: "tax", rate: 9 } }),
+  );
+  await waitFrames(6);
+  const hudAfter = await state();
+  expect(hudAfter.writes, "unchanged vehicle poses upload no geometry").toBe(0);
+  expect(hudAfter.staticUploads, "HUD-only commands add no static bytes").toBe(hud.staticUploads);
+  expect(hudAfter.overlayUploads, "HUD-only commands add no overlay bytes").toBe(
+    hud.overlayUploads,
+  );
+  expect(hudAfter.shadowBakes, "HUD-only commands rebake no shadows").toBe(hud.shadowBakes);
+
+  // Changed poses must still reach the GPU: simulate and require an upload.
+  await page.evaluate(() => (window.geometryWrites = 0));
+  await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 4 }));
+  await page.waitForFunction(() => window.geometryWrites > 0);
+  await page.evaluate(() => window.regionalQA.send({ kind: "speed", speed: 0 }));
+  expect(pageErrors, "unexpected page errors").toEqual([]);
+});
