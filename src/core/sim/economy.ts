@@ -15,6 +15,15 @@ import { services, suppliedParcels, zones, type Development, type Parcel } from 
 export const HOUSEHOLD_CAPITAL = 65;
 export const FIRM_CAPITAL = 700;
 
+/** A household moves out after this many months of property tax above what it earned. */
+export const LEAVE_AFTER_MONTHS = 12;
+/** Share of a household's smoothed monthly income the tax bill may take before it leaves. */
+export const LEAVE_BURDEN = 100;
+/** Median burden above which vacated homes stop finding new households. */
+export const REHOUSE_BURDEN = 60;
+/** How long a vacated unit waits before it is let to a new household. */
+export const LETTING_DAYS = 180;
+
 export interface Household {
   id: number;
   residents: number;
@@ -22,6 +31,12 @@ export interface Household {
   money: number;
   income: number;
   rent: number;
+  /** Lifetime income at the last month boundary, used to measure the tax burden. */
+  earned?: number;
+  /** Twelve-month average of the household's monthly income. */
+  pace?: number;
+  /** Consecutive months the tax bill outran that average. */
+  stress?: number;
 }
 export interface Firm {
   id: number;
@@ -214,7 +229,7 @@ export function synchronizeEconomy(city: RegionalCity, router: Router): void {
     delete economy.households[household.id];
   }
   for (const parcel of city.parcels) {
-    if (!parcel.built) continue;
+    if (!parcel.built || parcel.vacant !== undefined) continue;
     const { residents, jobs } = zones[parcel.zone];
     if (residents && !economy.households[parcel.id]) {
       economy.households[parcel.id] = {
@@ -224,6 +239,9 @@ export function synchronizeEconomy(city: RegionalCity, router: Router): void {
         money: 0,
         income: 0,
         rent: residents,
+        earned: 0,
+        pace: 0,
+        stress: 0,
       };
       transfer(
         city,
@@ -613,6 +631,17 @@ export function economicDay(city: RegionalCity, router: Router, supplied: Set<nu
   }
 
   if (tick % 30 === 0) {
+    const burden = medianBurden(city);
+    for (const lot of city.parcels) {
+      if (!lot.built || lot.vacant === undefined) continue;
+      if (lot.vacant > 0) {
+        lot.vacant = Math.max(0, lot.vacant - 30);
+        if (lot.vacant > 0) continue;
+      }
+      if (burden !== undefined && burden > REHOUSE_BURDEN) continue;
+      lot.vacant = undefined;
+      letIn(city, lot);
+    }
     economy.lastSales = economy.consumed - economy.salesAtMonthStart;
     economy.salesAtMonthStart = economy.consumed;
     for (const factory of factories) {
@@ -641,7 +670,8 @@ export function economicDay(city: RegionalCity, router: Router, supplied: Set<nu
       }
     }
     for (const home of homes) {
-      const rate = city.region.districts[landId(lots.get(home.id)!)]?.tax ?? city.tax;
+      const lot = lots.get(home.id)!;
+      const rate = city.region.districts[landId(lot)]?.tax ?? city.tax;
       const propertyBill = Math.floor((home.residents * rate) / 5);
       const tax = Math.min(propertyBill, home.money);
       transfer(city, `home:${home.id}`, "city", tax, "Household taxes");
@@ -652,6 +682,16 @@ export function economicDay(city: RegionalCity, router: Router, supplied: Set<nu
         Math.min(home.rent, home.money),
         "Housing rent",
       );
+      const earned = home.income - (home.earned ?? home.income);
+      home.earned = home.income;
+      const last = home.pace ?? earned;
+      home.pace = last + Math.round((earned - last) / 12);
+      home.stress =
+        home.pace > 0 && propertyBill * 100 > home.pace * LEAVE_BURDEN ? (home.stress ?? 0) + 1 : 0;
+      if (home.stress < LEAVE_AFTER_MONTHS) continue;
+      transfer(city, `home:${home.id}`, "regional", home.money, "Moving out");
+      delete economy.households[home.id];
+      lot.vacant = LETTING_DAYS;
     }
     for (const firm of firms) {
       const rate = city.region.districts[landId(lots.get(firm.id)!)]?.tax ?? city.tax;
@@ -676,6 +716,36 @@ export function economicDay(city: RegionalCity, router: Router, supplied: Set<nu
       transfer(city, "city", "regional", repayment, "Recovery loan repayment");
     }
   }
+}
+
+/** Median share of income the property tax takes, or undefined when nobody earns. */
+function medianBurden(city: RegionalCity): number | undefined {
+  const lots = new Map(city.parcels.map((lot) => [lot.id, lot]));
+  const shares: number[] = [];
+  for (const home of Object.values(city.economy.households)) {
+    const pace = home.pace ?? 0;
+    const lot = lots.get(home.id);
+    if (!pace || !lot) continue;
+    const rate = city.region.districts[landId(lot)]?.tax ?? city.tax;
+    shares.push((Math.floor((home.residents * rate) / 5) * 100) / pace);
+  }
+  shares.sort((a, b) => a - b);
+  return shares.length ? shares[Math.floor(shares.length / 2)] : undefined;
+}
+
+function letIn(city: RegionalCity, lot: Parcel): void {
+  const { residents } = zones[lot.zone];
+  city.economy.households[lot.id] = {
+    id: lot.id,
+    residents,
+    workers: Math.floor(residents * 0.48),
+    money: 0,
+    income: 0,
+    rent: residents,
+    earned: 0,
+    pace: 0,
+    stress: 0,
+  };
 }
 
 export function prepareEconomy(city: RegionalCity) {
