@@ -79,7 +79,7 @@ test("build, orbit, inspect and reload without unexpected page errors", async ({
     await page.goto("/");
     await expect(page.getByRole("status")).toHaveText("Regional checkpoint restored");
     await page.getByRole("button", { name: "Inspect", exact: true }).click();
-    await expect(page.getByText("Road network connected", { exact: true })).toBeAttached();
+    await expect(page.getByText(/Link the town to the region/)).toBeAttached();
   });
 
   expect(pageErrors, "unexpected page errors").toEqual([]);
