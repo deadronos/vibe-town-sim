@@ -11,6 +11,10 @@ import { planner, travelDays } from "../network/routes.ts";
 import { roadComponents, streets } from "../network/roads.ts";
 import { services, suppliedParcels, zones, type Development, type Parcel } from "./development.ts";
 
+/** Imported capital: households and firms arrive with their own money, posted to the ledger. */
+export const HOUSEHOLD_CAPITAL = 65;
+export const FIRM_CAPITAL = 700;
+
 export interface Household {
   id: number;
   residents: number;
@@ -221,11 +225,17 @@ export function synchronizeEconomy(city: RegionalCity, router: Router): void {
         income: 0,
         rent: residents,
       };
-      transfer(city, "regional", `home:${parcel.id}`, residents * 65, "Incoming household savings");
+      transfer(
+        city,
+        "regional",
+        `home:${parcel.id}`,
+        residents * HOUSEHOLD_CAPITAL,
+        "Incoming household savings",
+      );
     }
     if (jobs && !economy.firms[parcel.id]) {
       economy.firms[parcel.id] = { id: parcel.id, jobs, staff: 0, money: 0, inventory: 0 };
-      transfer(city, "regional", `firm:${parcel.id}`, 700, "Incoming business investment");
+      transfer(city, "regional", `firm:${parcel.id}`, FIRM_CAPITAL, "Incoming business investment");
     }
   }
 }
@@ -732,6 +742,7 @@ export function economicSummary(city: EconomicCity) {
     lost: economy.lost,
     queued: economy.queued,
     reachableJobs,
+    outsideAccess,
     affordability,
     housingVacancies: potentialHomes.length,
     lastSales: economy.lastSales,
